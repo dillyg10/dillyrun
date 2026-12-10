@@ -24,6 +24,9 @@
     <Reference Include="$(GameDir)\MelonLoader\net6\Il2CppInterop.Common.dll" Private="false" />
     <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\*.dll" Private="false" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\SummaryIcons.rgba.gz" LogicalName="Dillyrun.SummaryIcons.rgba.gz" />
+  </ItemGroup>
 </Project>
 
 

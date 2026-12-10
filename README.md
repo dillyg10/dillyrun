@@ -2,11 +2,15 @@
 
 [![Download latest release](https://img.shields.io/badge/Download-latest%20release-238636)](https://github.com/dillyg10/dillyrun/releases/latest)
 
-A Windows mod for Guildrun Demo that adds fight replays, formation warnings, and shop reminders. Built for Guildrun Demo **0.5.14** with **MelonLoader 0.7.3**.
+A Windows mod for Guildrun Demo that adds fight replays, second-by-second combat stats, formation warnings, and shop reminders. Built for Guildrun Demo **0.5.14** with **MelonLoader 0.7.3**.
 
 ## Features
 
-- **Fight replays.** Replay the last recorded battle from its results or leaderboard screen. Pause, change battle speed, and right-click a hero on the field or in the party bar to inspect them. Playback includes health and status indicators, damage numbers, combat effects, voices, and battle music. An incomplete recording disables Replay. If playback diverges from the original, it returns to results.
+- **Fight replays.** Replay the last recorded battle from its results or leaderboard screen. Pause, skip back to results, change battle speed, and right-click a hero on the field or in the party bar to inspect them. Playback includes health and status indicators, damage numbers, combat effects, voices, and battle music. An incomplete recording disables Replay. If playback diverges from the original, it returns to results.
+- **Advanced Stats.** Open this tab on the fight results screen to compare the whole party or inspect one hero. Graphs show damage dealt, damage taken, healing, shielding, and changes to combat stats. Switch between cumulative values and per-second changes, then hover a point or bar for its values. Relic damage gets its own selector when recorded.
+- **Combat events.** Show ability casts, Rush expirations, Stall triggers, and enemy casts and deaths on the graphs. Ally deaths have red markers. Hover a Rush marker to see its active window, including overlapping activations.
+- **Fight summary.** Results lists generated shards by source and includes them in Total Earned. Hover Total Rushes or Total Stalls in Tracker for a source breakdown and arrows to the contributing equipment, abilities, and relics.
+- **Rush and Stall counts.** Relevant tooltips and Compendium ability cards show how many current sources can trigger each keyword.
 - **Formation warnings.** Before combat, a red warning on Fight flags unmet positioning conditions. Hover Fight to see arrows to the affected equipment on the field and abilities in the party bar. The Rift Seal also warns when its wearer cannot advance a remaining class quest.
 - **Frozen shop reminder.** The Auction House shows portraits from your frozen shop. Matching auction heroes get a gold highlight and a snowflake beside their rank, even when their rank differs from the frozen offer.
 - **Shop pity bar.** Track progress toward an Act 1 A-rank or Act 2 S-rank hero. After five misses, the bar turns gold and shows the chance on the next fresh regular shop roll. Hover the bar for the rules.

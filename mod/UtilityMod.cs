@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.1.0", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.2.0", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;
@@ -735,6 +735,7 @@ public sealed partial class UtilityMod : MelonMod
                 prefix: Hook(nameof(BeforeRunnerStart)), postfix: Hook(nameof(RunnerStarted)));
             HarmonyInstance.Patch(AccessTools.DeclaredMethod(typeof(Il2CppEmber.Simulation.Core.Handlers.DamageHandler), "ApplyDamage"),
                 prefix: Hook(nameof(BeforeDamage)));
+            InstallShardSummaryHooks();
             Patch(typeof(BoardController), "_HandleNotifications_b__38_0", nameof(FormationHeroPlaced));
             Patch(typeof(HealthBarView), "InitializeEquipmentSlots", nameof(EquipmentBarBound));
             Patch(typeof(HealthBarView), "UpdateEquipmentSlots", nameof(EquipmentBarBound));
@@ -763,11 +764,14 @@ public sealed partial class UtilityMod : MelonMod
             HarmonyInstance.Patch(AccessTools.DeclaredMethod(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.TryGetCharacterData)),
                 prefix: Hook(nameof(ResolveReplayAudio)));
             Patch(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.PlayAttackCast), nameof(EnemyAttack));
+            Patch(typeof(Il2CppEmber.Scopes.Battle.SimulationRelay.Services.SimulationRelayService),"OnSimulationUpdate",nameof(RecordKeywordStates));
+            Patch(typeof(ActiveAbilityComponent), nameof(ActiveAbilityComponent.Start), nameof(RecordAbilityEvent));
             Patch(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.PlayDeath), nameof(EnemyDeath));
             Patch(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.PlayBasicAttackHit), nameof(EnemyHit));
             HarmonyInstance.Patch(AccessTools.DeclaredMethod(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.PlaySkillCast)),
                 prefix: Hook(nameof(AllowSkillCast)), postfix: Hook(nameof(SkillCast)));
             Patch(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.PlayActiveAbilityHit), nameof(SkillHit));
+
             Patch(typeof(BoardController), "_SubscribeToSimulationEvents_b__39_0", nameof(StormStarted));
             Patch(typeof(VfxController), "_SubscribeToSimulationEvents_b__10_0", nameof(AuraApplied));
             Patch(typeof(VfxController), "_SubscribeToSimulationEvents_b__10_1", nameof(AuraRemoved));
@@ -948,6 +952,17 @@ public sealed partial class UtilityMod : MelonMod
             for (int i = 0; i < clocks.Length; i++)
             {
                 var fighter = entities[i];
+                if(m.steps.Count==0 && fighter.IsHero)
+                {
+                    var stats=fighter.Stats;
+                    try
+                    {
+                        if(m.combatHud && m.combatHud._gameRegistryReader is {} registry && registry.TryGetHeroData(fighter.Id,out var holder) && holder?.Stats is {} entryStats) stats=entryStats;
+                    }
+                    catch(NullReferenceException) { /* The registry can still be binding on the first update. */ }
+                    catch(Il2CppInterop.Runtime.Il2CppException) { /* Use the pre-update simulation stats. */ }
+                    m.openingAttributes[fighter.Id]=Attributes(stats);
+                }
                 clocks[i] = (fighter.Id, fighter.Timing, fighter.Fsm, fighter.Stats.Mana, fighter.Stats.LockedMana);
             }
             m.capturedClocks += clocks.Length;
@@ -974,7 +989,9 @@ public sealed partial class UtilityMod : MelonMod
             foreach (var e in frame.Entities)
             {
                 var hp = (e.Stats.Health, e.CurrentHealth, e.IsAlive(), e.Stats.Mana, e.Stats.LockedMana);
-                if (m.originalHp.TryGetValue(e.Id, out var previous) && previous == hp) continue;
+                bool known=m.originalHp.TryGetValue(e.Id,out var previous);
+                if(known && previous==hp) continue;
+                if(!hp.Item3 && (!known || previous.Alive)) m.RecordCombatantEvent(e,frame.TimeSinceStart.RawValue,true);
                 if (m.hpChanges.Count >= 262144) { m.invalid = true; return; }
                 m.originalHp[e.Id] = hp;
                 m.hpChanges.Add((m.steps.Count, e.Id, hp.Item1, hp.Item2, hp.Item3, hp.Item4, hp.Item5));
@@ -985,6 +1002,7 @@ public sealed partial class UtilityMod : MelonMod
                 catch (Exception error) { m.LoggerInstance.Warning($"Fight music capture unavailable: {error.Message}"); }
             }
             m.steps.Add((__0, frame.TimeSinceStart.RawValue, frame.DamageDealtByPlayer, RosterStamp(frame)));
+            m.CaptureDamageHistory(frame);
             m.result = frame.Result;
             if (m.result != SimulationResult.None) m.terminalCaptureAt = UnityEngine.Time.unscaledTime;
             if (m.steps.Count == 1 || m.steps.Count % 30 == 0 || m.result != SimulationResult.None)
@@ -1520,6 +1538,7 @@ public sealed partial class UtilityMod : MelonMod
         bool available = HasRecording();
         replayButton.interactable = available;
         replayButton.onClick.AddListener((UnityAction)(Action)BeginReplay);
+        if (!leaderboard) AddStatsTab();
     }
 
     private static GameObject CreateRect(string name, Transform parent)
@@ -1811,6 +1830,18 @@ public sealed partial class UtilityMod : MelonMod
             tooltip._anchor = target.GetAnchor();
             speedTargets.Add((rect, image.rectTransform));
         }
+        var skipRoot=CreateRect("Skip replay",pauseRoot.transform);
+        PlaceBeside(skipRoot,auto.Toggle.GetComponent<RectTransform>().rect.height);
+        var skip=StyledButton(skipRoot,speedSkin.Toggle,speedSkin._backgroundImage);
+        GreenFill(skipRoot.transform,2);
+        foreach(float x in new[]{-7f,0f})
+        {
+            IconStroke(skipRoot.transform,new(x,-5),new(x,5),2);
+            IconStroke(skipRoot.transform,new(x,5),new(x+6,0),2);
+            IconStroke(skipRoot.transform,new(x+6,0),new(x,-5),2);
+        }
+        skip.onClick.AddListener((UnityAction)(Action)EndReplay);
+        AddSpeedTarget(skip,EndReplay);
         AddSpeedTarget(pause, () => pause.onClick.Invoke());
         AddSpeedTarget(auto.Toggle, () => {
             speedHud._timescaleService.SetAutoMode(!speedHud._timescaleDataReader.IsAutoMode.CurrentValue);
@@ -2298,6 +2329,7 @@ public sealed partial class UtilityMod : MelonMod
     }
     public override void OnUpdate()
     {
+        UpdateStatsHover();
         CheckVisibleAuction();
         AnimateAuctionGlow();
         UpdatePityHover();
@@ -2660,6 +2692,10 @@ public sealed partial class UtilityMod : MelonMod
 
     private void RemoveActionRow()
     {
+        CloseStats();
+        RemoveStatsTab();
+        if (statsHeader) { statsHeader.gameObject.SetActive(false); UnityEngine.Object.Destroy(statsHeader.gameObject); }
+        statsHeader = null;
         if (replayButton)
         {
             replayButton.gameObject.SetActive(false);
@@ -2693,10 +2729,15 @@ public sealed partial class UtilityMod : MelonMod
         openingLight = null;
         stormStep = -1;
         visualCalls.Clear();
-        shardDrops.Clear();
+        shardDrops.Clear(); generatedShards.Clear(); shardSource=null;
         feedback.Clear();
         sourceVfx = null;
         leaderboardPanel = null;
+        openingAttributes.Clear(); damageHistory.Clear(); relicHistory=null; hasRelicDamage=false; statMode=0;
+        abilityEvents.Clear(); combatantEvents.Clear();
+        keywordTracks.Clear(); keywordEvents.Clear(); keywordCaptureFailed=false;
+        sampleTimes.Clear();
+        statsCaptureFailed = false;
         heroMapping.Clear();
         fills.Clear();
         fightMaterials.Clear();
