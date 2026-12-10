@@ -26,6 +26,23 @@ A Windows mod for Guildrun Demo that adds fight replays, second-by-second combat
 
 To uninstall dillyrun, close the game and remove Mods/dillyrun.dll.
 
+### Linux (Steam Proton)
+
+The mod also runs under Proton. After the steps above, and before launching:
+
+1. Set the game's Steam launch options (**Properties → General**) so Wine loads MelonLoader's version.dll:
+
+   ~~~
+   WINEDLLOVERRIDES="version=n,b" %command%
+   ~~~
+2. Install the .NET 6 runtime into the game's Proton prefix by extracting the [Windows x64 runtime ZIP](https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip):
+
+   ~~~sh
+   unzip dotnet-runtime-6.0.36-win-x64.zip -d ~/.local/share/Steam/steamapps/compatdata/4425970/pfx/drive_c/"Program Files"/dotnet
+   ~~~
+
+If the mod does not load, check MelonLoader/Latest.log in the game folder.
+
 ## Build from source
 
 With the .NET 6 SDK and the game's MelonLoader-generated IL2CPP assemblies installed, run:
