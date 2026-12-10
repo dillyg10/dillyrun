@@ -595,7 +595,8 @@ public sealed partial class UtilityMod
         public string Name;
         public long PreviousTime,PreviousTimer;
     }
-    private readonly Dictionary<(object Id,bool Rush),KeywordTrack> keywordTracks=new();
+    private readonly Dictionary<(Il2CppSystem.Guid Effect,bool Rush),KeywordTrack> effectTracks=new();
+    private readonly Dictionary<(Il2CppSystem.Guid Hero,string Ability,bool Rush),KeywordTrack> abilityTracks=new();
     private readonly List<(KeywordTrack Track,long Start,long End)> keywordEvents=new();
     private static Sprite badgeSprite;
     private static void CircleBadge(RectTransform rect)
@@ -640,8 +641,8 @@ public sealed partial class UtilityMod
         }
         void Effect(Relay.EffectActivationStateData state,bool rush,object hudOwner,Func<(Sprite Icon,string Name)> resolve)
         {
-            var key=((object)state.EffectId,rush);
-            if(!keywordTracks.TryGetValue(key,out var k))
+            var key=(state.EffectId.Guid,rush);
+            if(!effectTracks.TryGetValue(key,out var k))
             {
                 if(!frame.TryGetEffect(state.EffectId,out var effect) || effect==null || !effect.IsPlayerEffect) return;
                 var source=ReadKeywordSource(()=>OriginSource(effect.OriginData));
@@ -654,19 +655,21 @@ public sealed partial class UtilityMod
                 k=new KeywordTrack{ HudOwner=hudOwner,Rush=rush,Icon=source.Icon,Name=source.Name };
                 var owners=frame.EffectsState.EffectOwners;
                 if(owners.ContainsKey(state.EffectId)){k.HasOwner=true;k.Owner=owners[state.EffectId];}
-                keywordTracks[key]=k;
+                effectTracks[key]=k;
             }
             Observe(k,state.ActivationState);
         }
-        void Active(Relay.BalancingEntryActivationStateData state,bool rush,object hudOwner)
+        void Active(Relay.BalancingEntryActivationStateData state,bool rush,Il2CppEmber.Scopes.GameRun.GameRegistry.Data.Characters.HeroId hudOwner)
         {
             var id=state.BalancingEntryId;
-            if(!keywordTracks.TryGetValue(((object)id,rush),out var k))
+            // The relay can return a fresh wrapper for the same balancing entry each update.
+            var key=(hudOwner.Guid,id.ToString(),rush);
+            if(!abilityTracks.TryGetValue(key,out var k))
             {
                 var ability=Il2CppEmber.Balancing.BalancingExtensions.ToEntry(new Il2Cppgg.leyline.balancing.Data.BalancingRef<Sources.Abilities.ActiveAbilities.IActiveAbilityEntry>(id)).TryCast<Sources.Abilities.ActiveAbilities.ActiveAbilityEntry>();
                 if(!frame.EffectsState.ActiveAbilityKeywordOwners.TryGetValue(id,out var owner)) return;
                 k=new KeywordTrack{HudOwner=hudOwner,Rush=rush,HasOwner=true,Owner=owner,Icon=ability.Icon,Name=SourceName(ability,ability.Title)};
-                keywordTracks[(id,rush)]=k;
+                abilityTracks[key]=k;
             }
             Observe(k,state.ActivationState);
         }

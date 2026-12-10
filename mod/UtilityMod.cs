@@ -2735,7 +2735,7 @@ public sealed partial class UtilityMod : MelonMod
         leaderboardPanel = null;
         openingAttributes.Clear(); damageHistory.Clear(); relicHistory=null; hasRelicDamage=false; statMode=0;
         abilityEvents.Clear(); combatantEvents.Clear();
-        keywordTracks.Clear(); keywordEvents.Clear(); keywordCaptureFailed=false;
+        effectTracks.Clear(); abilityTracks.Clear(); keywordEvents.Clear(); keywordCaptureFailed=false;
         sampleTimes.Clear();
         statsCaptureFailed = false;
         heroMapping.Clear();
