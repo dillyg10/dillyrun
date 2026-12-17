@@ -59,11 +59,12 @@ public sealed partial class UtilityMod
     private Color highlightedInk;
     private StatArt statArt;
     private static readonly StatKind[] statKinds={StatKind.Attack,StatKind.Magic,StatKind.AttackSpeed,StatKind.Crit,StatKind.Defense,StatKind.MaxHealth,StatKind.ManaRegen,StatKind.OmniVamp};
-    private bool hasRelicDamage;
+    private bool hasRelicDamage, hasRelicSupport;
+    private bool ShowRelicHistory => (statMode==0 && hasRelicDamage) || (statMode==2 && hasRelicSupport);
     private IEnumerable<DamageHistory> VisibleHistories()
     {
         foreach(var hero in damageHistory.Values) yield return hero;
-        if(hasRelicDamage && (statMode==0 || statMode==2)) yield return relicHistory;
+        if(ShowRelicHistory) yield return relicHistory;
     }
     private static readonly Color[] Inks = { new(.65f,.89f,.78f), new(.95f,.39f,.65f), new(1f,.82f,.35f), new(.57f,.72f,.96f) };
     private static readonly Color Paper = new(.075f,.105f,.105f);
@@ -133,6 +134,7 @@ public sealed partial class UtilityMod
                 relicHistory.Samples.Add(new int[9]);
             }
             hasRelicDamage |= relicDamage>0;
+            hasRelicSupport |= relicShield>0 || relicHealing>0;
             relicHistory.Samples.Add(new[] {relicDamage,0,0,relicDamage,0,0,0,relicHealing,relicShield});
         }
         catch (Exception error)
@@ -151,9 +153,13 @@ public sealed partial class UtilityMod
         return r;
     }
 
+    private TextMeshProUGUI recapTitleStyle;
+    private Image recapButtonStyle;
+    private TextMeshProUGUI ChartTitleStyle => recapTitleStyle ? recapTitleStyle : panel.PanelTitleText;
+
     private TextMeshProUGUI StatsText(RectTransform parent,string value,int size)
     {
-        var label = CreateLabel(parent,panel.PanelTitleText,size);
+        var label = CreateLabel(parent,ChartTitleStyle,size);
         Stretch(label.rectTransform);
         label.alignment = TextAlignmentOptions.Center;
         label.text = value;
@@ -182,7 +188,7 @@ public sealed partial class UtilityMod
     private void StatsButton(RectTransform rect,string title,Action action,bool selected = false)
     {
         var face=rect.gameObject.AddComponent<Image>();
-        var art=panel.ProceedButton.targetGraphic.TryCast<Image>();
+        var art=recapTitleStyle ? recapButtonStyle : panel.ProceedButton.targetGraphic.TryCast<Image>();
         if (art) { face.sprite=art.sprite; face.type=art.type; face.material=art.material; }
         face.color=selected ? new Color(.34f,.64f,.52f) : new Color(.23f,.28f,.27f);
         Border(rect,selected ? new Color(1f,.84f,.48f) : new Color(.42f,.45f,.40f),selected ? 3 : 1);
@@ -361,7 +367,7 @@ public sealed partial class UtilityMod
     private void OpenStats()
     {
         CloseStats();
-        HideMatchup();
+        if (!recapTitleStyle) HideMatchup();
         var page = Area(statsBounds,"Advanced Stats",.012f,.014f,.976f,.972f);
         page.gameObject.AddComponent<LayoutElement>().ignoreLayout=true;
         statsPage=page.gameObject;
@@ -410,7 +416,7 @@ public sealed partial class UtilityMod
             var rect=tools[i]=Area(page,ToolNames[i],category?.03f:.97f,category?.69f-mode*.14f:i==8?.065f:i>=3?.395f-(i-3)*.11f:i==2?.55f:.69f,0,0);
             rect.sizeDelta=Vector2.one*Mathf.Min(page.rect.width*.048f,page.rect.height*.115f);
             rect.pivot=new Vector2(.5f,.5f);
-            StatsButton(rect,"",()=>{if(category){statMode=mode;if((mode==1 || mode==3) && selectedHistory==relicHistory) selectedHistory=null;OpenStats();} else if(tool>=3){if(tool==3) showAbilityEvents=!showAbilityEvents; else if(tool==4) showRush=!showRush; else if(tool==5) showStall=!showStall; else showEnemies=!showEnemies; OpenStats();} else if(tool>0){deltaMode=tool==2;OpenStats();}},category ? statMode==mode : (i==3 ? showAbilityEvents : i==4 ? showRush : i==5 ? showStall : i==8 ? showEnemies : deltaMode?i==2:i==1));
+            StatsButton(rect,"",()=>{if(category){statMode=mode;if(!ShowRelicHistory && selectedHistory==relicHistory) selectedHistory=null;OpenStats();} else if(tool>=3){if(tool==3) showAbilityEvents=!showAbilityEvents; else if(tool==4) showRush=!showRush; else if(tool==5) showStall=!showStall; else showEnemies=!showEnemies; OpenStats();} else if(tool>0){deltaMode=tool==2;OpenStats();}},category ? statMode==mode : (i==3 ? showAbilityEvents : i==4 ? showRush : i==5 ? showStall : i==8 ? showEnemies : deltaMode?i==2:i==1));
             if(category)
             {
                 if(mode==3)
@@ -519,7 +525,7 @@ public sealed partial class UtilityMod
                 var kind=statKinds[c];
                 if(statArt.StatIconTexts.TryGetValue(kind,out var icon))
                 {
-                    heading.spriteAsset=panel.PanelTitleText.spriteAsset;
+                    heading.spriteAsset=ChartTitleStyle.spriteAsset;
                     heading.richText=true;
                     heading.text=icon+" "+Categories[c];
                 }
@@ -552,7 +558,7 @@ public sealed partial class UtilityMod
         StatsText(Area(card,"Zero",0,baseline-.06f,.14f,.13f),min.ToString("#,0.##"),14);
         StatsText(Area(card,"Start",.09f,.02f,.1f,.14f),"0s",14);
         StatsText(Area(card,"End",.82f,.02f,.16f,.14f),duration.ToString("0.#")+"s",14);
-        int series=0,count=selectedHistory==null ? damageHistory.Count+(hasRelicDamage && (statMode==0 || statMode==2)?1:0) : 1;
+        int series=0,count=selectedHistory==null ? damageHistory.Count+(ShowRelicHistory?1:0) : 1;
         foreach(var hero in VisibleHistories())
         {
             if(selectedHistory!=null && selectedHistory!=hero) continue;
@@ -847,7 +853,8 @@ public sealed partial class UtilityMod
         void AddKeyword(KeywordTrack k,long end,long start)
         {
             if(k.Rush ? !showRush : !showStall) return;
-            if(k.HasOwner && (!damageHistory.TryGetValue(k.Owner,out var hero) || (selectedHistory!=null && selectedHistory!=hero))) return;
+            if(selectedHistory != null && k.HasOwner &&
+                (!damageHistory.TryGetValue(k.Owner,out var hero) || selectedHistory != hero)) return;
             Add(end,k.Icon,k.Name+(k.Rush?" · Rush":" · Stall"),k.Rush?start:-1);
         }
         long fightEnd=steps.Count>0 ? steps[steps.Count-1].Clock : FP.FromFloat_UNSAFE(duration).RawValue;
@@ -925,12 +932,27 @@ public sealed partial class UtilityMod
     private DamageHistory focusedHero;
     private void UpdateStatsHover()
     {
-        UpdateKeywordTooltip();
+        if (!previousRecap || !previousRecap.activeInHierarchy) UpdateKeywordTooltip();
+        else if (arrowOrigin || (keywordTooltip && keywordTooltip.gameObject.activeSelf))
+        {
+            HideSummaryArrows();
+            if (keywordTooltip) keywordTooltip.gameObject.SetActive(false);
+        }
         if (panel && summaryRow && !playing && !statsHeader && Time.unscaledTime >= nextStatsHeaderCheck)
         {
             nextStatsHeaderCheck=Time.unscaledTime+.5f;
             AddStatsTab();
         }
+        if (previousRecap && previousRecap.activeInHierarchy)
+        {
+            recapCharts?.UpdateChartHover();
+            return;
+        }
+        UpdateChartHover();
+    }
+
+    private void UpdateChartHover()
+    {
         if (!statsPage || !statsPage.activeInHierarchy || damageHistory.Count==0 || statsCaptureFailed || Mouse.current == null) return;
         var canvas=statsPage.GetComponentInParent<Canvas>().rootCanvas;
         var camera=canvas.renderMode==RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;

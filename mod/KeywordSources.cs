@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using RankChoice=Il2CppEmber.Scopes.GameRun.UI.RankModifiers.RankModifierChoiceView;
+using SpecializationChoice=Il2CppEmber.Scopes.GameRun.UI.HeroSpecializations.SpecializationChoiceView;
 using Compendium=Il2CppEmber.Scopes.Application.Compendium;
 using EntryTips=Il2CppEmber.Scopes.Application.UI.Tooltips.Sources;
 using Il2CppEmber.Balancing.SimulationBridge.Effects;
@@ -97,7 +99,7 @@ public sealed partial class UtilityMod
                 if(!slot._abilitiesView) continue;
                 var owner=track.HudOwner is Il2CppEmber.Scopes.GameRun.GameRegistry.Data.Characters.HeroId hero ? hero :
                     heroMapping.TryGetValue(track.Owner,out var mapped) ? mapped : default;
-                var holder=partyBindings.TryGetValue(slot.GetInstanceID(),out var binding) ? binding.Id : slot.HeroId.Value;
+                var holder=instance.partyBindings.TryGetValue(slot.GetInstanceID(),out var binding) ? binding.Id : slot.HeroId.Value;
                 bool owns=owner.Guid.Equals(holder.Guid);
                 bool found=false;
                 foreach(var ability in slot._abilitiesView._abilities)
@@ -129,9 +131,23 @@ public sealed partial class UtilityMod
             Patch(source,"PopulateView",nameof(AppendKeywordCounts));
         foreach(var source in new[]{typeof(ItemInstanceTooltipSource),typeof(EntryTips.ItemEntryTooltipSource)})
             Patch(source,"PopulateView",nameof(AppendItemKeywordCounts));
+        Patch(typeof(SpecializationChoice),nameof(SpecializationChoice.SetChoice),nameof(SpecializationChosen));
+        foreach(var method in typeof(RankChoice).GetMethods())
+            if(method.DeclaringType==typeof(RankChoice) && method.Name==nameof(RankChoice.SetChoice))
+                HarmonyInstance.Patch(method,postfix:Hook(nameof(RankChoiceShown)));
         Patch(typeof(Compendium.HeroAbilityCompendiumView),"SetupSpecialization",nameof(CompendiumAbilityCounts));
         Patch(typeof(Compendium.HeroAbilityCompendiumView),"SetupBaseAbility",nameof(CompendiumAbilityCounts));
         Patch(typeof(Compendium.RankModifierCompendiumView),"SetModifier",nameof(CompendiumModifierCounts));
+    }
+
+    private static void SpecializationChosen(SpecializationChoice __instance)
+    {
+        if(__instance._descriptionText) AnnotateKeywordLabels(__instance._descriptionText.transform);
+    }
+
+    private static void RankChoiceShown(RankChoice __instance)
+    {
+        if(__instance._modifierDescriptionText) AnnotateKeywordLabels(__instance._modifierDescriptionText.transform);
     }
 
     private static void AppendItemKeywordCounts(TooltipView __0)
@@ -246,6 +262,12 @@ public sealed partial class UtilityMod
             card._formattedText=Append(card._formattedText);
             if(!string.IsNullOrEmpty(card._detailsText)) card._detailsText=Append(card._detailsText);
         }
+        var rankCard=target.GetComponentInParent<RankChoice>();
+        if(rankCard && rankCard._modifierDescriptionText==target)
+        {
+            rankCard._formattedText=Append(rankCard._formattedText);
+            if(!string.IsNullOrEmpty(rankCard._detailsText)) rankCard._detailsText=Append(rankCard._detailsText);
+        }
         if(tooltip && hintRow && !divider)
         {
             int previous=root.childCount;
@@ -257,32 +279,67 @@ public sealed partial class UtilityMod
     private static void CountPartyKeywords(out int rush,out int stall)
     {
         int r=0,s=0;
-        void Count(Effects effects,bool hasRush=false,bool hasStall=false)
+        void Count(Effects effects,bool hasRush=false,bool hasStall=false,bool reserve=false,bool backup=false)
         {
-            if(effects!=null) foreach(var effect in effects)
+            int regularRush = 0, regularStall = 0, backupRush = 0, backupStall = 0;
+            if (effects != null)
             {
-                if(effect is null) continue;
-                hasRush|=effect.Keyword==EffectKeywordType.Rush;
-                hasStall|=effect.Keyword==EffectKeywordType.Stall;
+                foreach (var effect in effects)
+                {
+                    if (effect is null) continue;
+                    var keyword = effect.Keyword;
+                    if (keyword != EffectKeywordType.Rush && keyword != EffectKeywordType.Stall) continue;
+                    bool reserveOnly = effect.TryCast<ReserveOnlyModularEffect>() is not null;
+                    if (keyword == EffectKeywordType.Rush)
+                    {
+                        if (reserveOnly) backupRush++;
+                        else regularRush++;
+                    }
+                    else if (reserveOnly) backupStall++;
+                    else regularStall++;
+                }
             }
-            if(hasRush) r++;
-            if(hasStall) s++;
+            // A Backup tag can describe the whole ability. Explicit Backup Only
+            // effects replace the field portion for that keyword in reserve.
+            if (reserve)
+            {
+                r += backupRush > 0 ? backupRush : backup ? regularRush : 0;
+                s += backupStall > 0 ? backupStall : backup ? regularStall : 0;
+            }
+            else
+            {
+                r += Math.Max(regularRush, hasRush ? 1 : 0);
+                s += Math.Max(regularStall, hasStall ? 1 : 0);
+            }
         }
         foreach(var slot in UnityEngine.Object.FindObjectsOfType<BottomHeroView>(true))
         {
-            if(slot.IsEmpty || slot.IsReserveSlot) continue;
+            if(slot.IsEmpty) continue;
+            bool reserve = slot.IsReserveSlot;
             foreach(var item in slot._itemSlotViews)
                 if(item && item._activeSlotParent && item._activeSlotParent.activeSelf)
-                    Count(item._itemTooltipSource?._itemEntry?.TryCast<Sheets.Items.ItemEntry>()?.GetAllEffects());
+                    Count(item._itemTooltipSource?._itemEntry?.TryCast<Sheets.Items.ItemEntry>()?.GetAllEffects(),reserve:reserve);
             if(!slot._abilitiesView) continue;
             foreach(var view in slot._abilitiesView._abilities)
             {
                 if(!view || !view.gameObject.activeSelf) continue;
                 var source=view._abilityTooltipSource;
                 var active=source?._activeAbilityEntry?.TryCast<Sheets.Abilities.ActiveAbilities.ActiveAbilityEntry>();
-                if(active is not null) Count(active.GetAllEffects(),active.RushDuration.RawValue>0,active.StallDuration.RawValue>0);
-                else Count(source?._passiveAbilityEntry?.TryCast<Sheets.Abilities.PassiveAbilities.PassiveAbilityEntry>()?.GetAllEffects()
-                    ?? source?._rankModifierEntry?.TryCast<Sheets.RankModifiers.RankModifierEntry>()?.GetAllEffects());
+                if(active is not null)
+                {
+                    Count(active.GetAllEffects(),!reserve && active.RushDuration.RawValue>0,
+                        !reserve && active.StallDuration.RawValue>0,reserve);
+                }
+                else
+                {
+                    var passive = source?._passiveAbilityEntry?.TryCast<Sheets.Abilities.PassiveAbilities.PassiveAbilityEntry>();
+                    var modifier = source?._rankModifierEntry?.TryCast<Sheets.RankModifiers.RankModifierEntry>();
+                    bool backup = false;
+                    if (reserve && modifier?._tags != null)
+                        foreach (var tag in modifier._tags)
+                            backup |= string.Equals(tag,"Backup",StringComparison.OrdinalIgnoreCase);
+                    Count(passive?.GetAllEffects() ?? modifier?.GetAllEffects(),reserve:reserve,backup:backup);
+                }
             }
         }
         var relics=UnityEngine.Object.FindObjectOfType<RelicUIController>(true);

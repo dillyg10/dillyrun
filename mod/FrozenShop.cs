@@ -18,7 +18,6 @@ public sealed partial class UtilityMod
     private readonly List<GameObject> auctionMarks = new();
 
     private readonly List<(string Key, Sprite Portrait)> priorShop = new();
-    private readonly Dictionary<string, HeroRef> seenOffers = new();
     private ShopUIController pendingAuction;
     private int shopFrames;
     private ShopUIController observedShop;
@@ -39,25 +38,41 @@ public sealed partial class UtilityMod
         return hash.ToHashCode();
     }
 
+    private static bool ShopReady(ShopUIController shop)
+    {
+        if (!shop || !shop.isActiveAndEnabled) return false;
+        var canvas = shop._canvasGroup;
+        if (!canvas || !canvas.isActiveAndEnabled || canvas.alpha < .99f ||
+            !canvas.interactable || !canvas.blocksRaycasts) return false;
+        var choices = shop._heroChoicesPanel;
+        return choices && choices.gameObject.activeInHierarchy && shop._proceedButton &&
+            choices._heroCardShopItemViews != null && shop._shopReader != null;
+    }
+
     private void CheckVisibleAuction()
     {
         if (pendingAuction || Time.unscaledTime < nextAuctionCheck) return;
         nextAuctionCheck = Time.unscaledTime + .75f;
         var shop = observedShop;
-        if (!shop || shop._shopReader == null || !shop._shopReader.IsSuperShop ||
-            !shop._canvasGroup || shop._canvasGroup.alpha <= 0 || !shop._heroChoicesPanel ||
-            !shop._heroChoicesPanel.gameObject.activeInHierarchy ||
-            shop._heroChoicesPanel._heroCardShopItemViews == null) return;
+        if (!ShopReady(shop)) return;
+        if (!shop._shopReader.IsSuperShop)
+        {
+            if (!regularShopChecked) ShopOpening(shop);
+            return;
+        }
         if (shop._shopReader.Data?.FrozenHeroesForSale?.Count > 0 &&
             (!frozenPanel || !frozenPanel.gameObject.activeInHierarchy || drawnAuctionOffers != AuctionOfferSignature(shop)))
             RefreshFrozenShop(shop);
     }
     private readonly List<(RectTransform Root, CanvasGroup Halo, RectTransform Spark, Vector2[] Points)> auctionGlows = new();
 
+    private bool regularShopChecked;
+
     private static void ShopOpening(ShopUIController __instance)
     {
         if (instance == null) return;
         instance.observedShop = __instance;
+        instance.regularShopChecked = false;
         instance.pendingAuction = __instance;
         instance.shopFrames = 4;
     }
@@ -100,7 +115,9 @@ public sealed partial class UtilityMod
     private void InstallFrozenShopHooks()
     {
         HarmonyInstance.Patch(HarmonyLib.AccessTools.DeclaredMethod(typeof(ShopUIController), "HideShop"), prefix: Hook(nameof(ShopClosing)));
-        Patch(typeof(ShopUIController), "ShowShop", nameof(ShopOpening));
+        // Observe the controller once. ShowShop returns a UniTask and can still be
+        // transitioning when its synchronous portion returns.
+        Patch(typeof(ShopUIController), "OnStart", nameof(ShopOpening));
         Patch(typeof(ShopUIController), "SetFrozenOverlaysActive", nameof(SnapshotShop));
         Patch(typeof(Il2CppEmber.Scopes.GameRun.Shop.UI.Views.HeroCardShopItemView), "SetHero", nameof(OfferBound));
         Patch(typeof(HeroCardView), "InitializeHero", nameof(RememberHeroIcon));
@@ -115,7 +132,6 @@ public sealed partial class UtilityMod
         var hero = __instance.HeroRef;
         if (!hero.HasValue()) return;
         var key = hero.Id.ToString();
-        instance.seenOffers[key] = hero;
         var image = __instance._heroCardView._heroPortraitImage;
         if (image && image.sprite && !instance.heroIcons.ContainsKey(key))
             instance.heroIcons[key] = image.sprite;
@@ -124,7 +140,6 @@ public sealed partial class UtilityMod
     {
         if (instance == null || __1 == null) return;
         var key = __0.Id.ToString();
-        instance.seenOffers[key] = __0;
         var sprite = __1.SmallPortraitSprite ? __1.SmallPortraitSprite : __1.SquarePortraitSprite;
         if (sprite) instance.heroIcons[key] = sprite;
     }
@@ -134,11 +149,16 @@ public sealed partial class UtilityMod
         var mod = instance;
         if (mod == null) return;
         mod.pendingAuction = null;
+        mod.HideShopWarning();
+        mod.nextAuctionCheck = Time.unscaledTime + .75f;
         mod.ClearAuctionMarks();
     }
 
     private void ClearAuctionMarks()
     {
+        regularShopChecked = false;
+        pityHoverBar = null;
+        pityHint = null;
         frozenPanel = null;
         drawnAuctionOffers = null;
         auctionGlows.Clear();
@@ -151,15 +171,21 @@ public sealed partial class UtilityMod
     {
         var mod = instance;
         if (mod == null) return;
-        mod.ClearAuctionMarks();
         try
         {
+            if (!ShopReady(__instance)) return;
+            mod.ClearAuctionMarks();
             if (__instance._shopReader.IsSuperShop) mod.DrawFrozenShop(__instance);
-            else mod.DrawPity(__instance);
+            else
+            {
+                mod.regularShopChecked = true;
+                mod.DrawPity(__instance);
+            }
         }
         catch (Exception error)
         {
             mod.ClearAuctionMarks();
+            mod.regularShopChecked = true;
             mod.LoggerInstance.Warning($"Shop indicator unavailable: {error.Message}");
         }
     }

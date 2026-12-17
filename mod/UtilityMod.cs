@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.2.0", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.3.0", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;
@@ -440,9 +440,6 @@ public sealed partial class UtilityMod : MelonMod
     private GameObject storm;
     private bool stormBeforeReplay;
     private int stormStep = -1;
-    private FMODBattleAudioService music;
-    private string encounterBiome, encounterVariation, fightBiome, fightVariation, resultMusic;
-    private bool replayMusic;
     private readonly List<(int Step, OnFeedbackEvent Event)> feedback = new();
     private VfxController sourceVfx, privateVfx;
     private int feedbackIndex;
@@ -531,57 +528,12 @@ public sealed partial class UtilityMod : MelonMod
         m.feedback.Add((m.steps.Count, __0));
     }
 
-    private static void EncounterMusic(FMODBattleAudioService __instance, string __0, string __1)
-    {
-        var m = instance;
-        if (m == null || m.replayMusic) return;
-        m.music = __instance;
-        m.encounterBiome = __0;
-        m.encounterVariation = __1;
-        if (m.runner != IntPtr.Zero && m.result == SimulationResult.None)
-        { m.fightBiome = __0; m.fightVariation = __1; }
-    }
-
     private static void LeaderboardChanged(BattleResultPanelView __instance, bool __0)
     {
         var m = instance;
         if (m == null) return;
         m.leaderboardPanel = __0 ? __instance : null;
         m.layoutRetries = __0 ? 60 : 0;
-    }
-
-    private sealed class MusicState
-    {
-        public string Path;
-        public int Timeline;
-        public readonly Dictionary<string,float> Local = new(), Global = new();
-    }
-
-    private MusicState fightMusicState, resultMusicState;
-    private MusicState ReadMusic()
-    {
-        if (music == null) return null;
-        string path = music._currentEncounterBGMPath;
-        if (string.IsNullOrEmpty(path) || !music._audioService.TryGetActiveEvent(path, out var track)) return null;
-        var snapshot = new MusicState { Path = path };
-        track.getTimelinePosition(out snapshot.Timeline);
-        foreach (var name in new[] { AudioConstants.BGMGamePhaseParameter, AudioConstants.BGMGameSpeedParameter,
-            AudioConstants.BGMFinalBossPhaseParameter, AudioConstants.BGMBattleEnemyAmountParameter, AudioConstants.BGMBattleHeroAmountParameter })
-        {
-            if (Il2CppFMODUnity.RuntimeManager.StudioSystem.getParameterByName(name, out var global) == Il2CppFMOD.RESULT.OK)
-                snapshot.Global[name] = global;
-            else if (track.getParameterByName(name, out var local) == Il2CppFMOD.RESULT.OK) snapshot.Local[name] = local;
-        }
-        return snapshot;
-    }
-
-    private void ApplyMusic(MusicState snapshot)
-    {
-        if (snapshot == null) return;
-        foreach (var p in snapshot.Global) music._audioService.SetGlobalParameter(p.Key, p.Value);
-        if (!music._audioService.TryGetActiveEvent(snapshot.Path, out var track)) return;
-        foreach (var p in snapshot.Local) track.setParameterByName(p.Key, p.Value, true);
-        track.setTimelinePosition(snapshot.Timeline);
     }
 
     private sealed class LightingState
@@ -645,15 +597,6 @@ public sealed partial class UtilityMod : MelonMod
             privateVfx._boardDataReader = sourceVfx._boardDataReader;
             privateVfx._onBattleEnded = sourceVfx._onBattleEnded;
             privateVfx._timescaleService = sourceVfx._timescaleService;
-        }
-        if (music != null && !string.IsNullOrEmpty(fightBiome))
-        {
-            resultMusicState = ReadMusic();
-            resultMusic = resultMusicState?.Path;
-            replayMusic = true;
-            music.StopEncounterBGM();
-            if (fightMusicState != null) { music.StartBGM(fightMusicState.Path); ApplyMusic(fightMusicState); }
-            else music.StartEncounterBGM(fightBiome, fightVariation);
         }
     }
     private void ReplayCues()
@@ -729,6 +672,7 @@ public sealed partial class UtilityMod : MelonMod
         }
 
         instance = this;
+        SetupWarningOptions();
         try
         {
             HarmonyInstance.Patch(AccessTools.DeclaredMethod(typeof(SimulationRunner), nameof(SimulationRunner.Start)),
@@ -778,7 +722,6 @@ public sealed partial class UtilityMod : MelonMod
             Patch(typeof(UIProjectileVfxBatcher), "Launch", nameof(ProjectileShown));
             Patch(typeof(VfxController), "_SubscribeToSimulationEvents_b__10_7", nameof(ShardsShown));
             Patch(typeof(VfxController), "_SubscribeToSimulationEvents_b__10_6", nameof(FeedbackShown));
-            Patch(typeof(FMODBattleAudioService), nameof(FMODBattleAudioService.StartEncounterBGM), nameof(EncounterMusic));
             Patch(typeof(BattleResultPanelView), nameof(BattleResultPanelView.SetViewForLeaderboard), nameof(LeaderboardChanged));
             var bottom = typeof(Il2CppEmber.Scopes.GameRun.UI.Slots.HeroPanel.BottomHeroView);
             Patch(bottom, "SetHero", nameof(PartyBound));
@@ -864,16 +807,14 @@ public sealed partial class UtilityMod : MelonMod
         double effectsMs = timer.Elapsed.TotalMilliseconds;
         m.openingLight = new LightingState(m.combatGraphics);
         double lightingMs = timer.Elapsed.TotalMilliseconds - effectsMs;
-        m.fightBiome = m.encounterBiome;
-        m.fightVariation = m.encounterVariation;
         m.liveFrameAt = UnityEngine.Time.realtimeSinceStartupAsDouble;
-        m.fightSpeedControl = UnityEngine.Object.FindObjectOfType<BattleSpeedController>();
+        m.fightSpeedControl = m.placementSpeed && m.placementSpeed.isActiveAndEnabled ? m.placementSpeed : UnityEngine.Object.FindObjectOfType<BattleSpeedController>();
         m.originalViews = __result._entityUpdater;
         m.runner = __result.Pointer;
         m.liveFrame = __result.FrameWrapper?.Frame?.Pointer ?? IntPtr.Zero;
         m.originalRng = __result.FrameWrapper?.Frame?.Rng?.TryCast<QtnRandomProvider>();
-        m.combatHud = UnityEngine.Object.FindObjectOfType<BattleUIController>();
-        foreach (var volume in UnityEngine.Object.FindObjectsOfType<UnityEngine.Rendering.Volume>())
+        m.combatHud = m.placementHud && m.placementHud.isActiveAndEnabled ? m.placementHud : UnityEngine.Object.FindObjectOfType<BattleUIController>();
+        foreach (var volume in UnityEngine.Rendering.VolumeManager.instance.GetVolumes(-1))
             if (volume.isActiveAndEnabled) m.combatVolumes[volume.GetInstanceID()] = volume.weight;
         if (timer.Elapsed.TotalMilliseconds >= 8)
             m.LoggerInstance.Msg($"Replay presentation setup: {timer.Elapsed.TotalMilliseconds:F1} ms, including {effectsMs:F1} ms for effect discovery and {lightingMs:F1} ms for lighting and HUD capture ({m.combatGraphics.Count} active graphics).");
@@ -995,11 +936,6 @@ public sealed partial class UtilityMod : MelonMod
                 if (m.hpChanges.Count >= 262144) { m.invalid = true; return; }
                 m.originalHp[e.Id] = hp;
                 m.hpChanges.Add((m.steps.Count, e.Id, hp.Item1, hp.Item2, hp.Item3, hp.Item4, hp.Item5));
-            }
-            if (m.steps.Count == 1 || (m.steps.Count == 8 && m.fightMusicState == null))
-            {
-                try { m.fightMusicState = m.ReadMusic(); }
-                catch (Exception error) { m.LoggerInstance.Warning($"Fight music capture unavailable: {error.Message}"); }
             }
             m.steps.Add((__0, frame.TimeSinceStart.RawValue, frame.DamageDealtByPlayer, RosterStamp(frame)));
             m.CaptureDamageHistory(frame);
@@ -1263,6 +1199,7 @@ public sealed partial class UtilityMod : MelonMod
     }
     public override void OnLateUpdate()
     {
+        RefreshActiveCounts();
         if (playing) { ApplyRecordedPoses(); return; }
         if (runner == IntPtr.Zero || invalid) return;
         CapturePresentationClock();
@@ -1448,7 +1385,7 @@ public sealed partial class UtilityMod : MelonMod
             resultBackdrops.Add(g);
             g.enabled = false;
         }
-        foreach (var volume in UnityEngine.Object.FindObjectsOfType<UnityEngine.Rendering.Volume>())
+        foreach (var volume in UnityEngine.Rendering.VolumeManager.instance.GetVolumes(-1))
         {
             if (!volume.isActiveAndEnabled) continue;
             combatVolumes.TryGetValue(volume.GetInstanceID(), out var weight);
@@ -1482,6 +1419,7 @@ public sealed partial class UtilityMod : MelonMod
         var title = view.PanelTitleText;
         if (!layout || !title || !view.ProceedButton) return;
 
+        recapCaptured = false;
         panel = view;
         BuildActionRow(view.ProceedButton, false);
     }
@@ -1681,7 +1619,7 @@ public sealed partial class UtilityMod : MelonMod
         if (playing || !panel || !replayButton || !HasRecording()) return;
 
         replayButton.interactable = false;
-        try { (music ?? voiceService)?._audioService?.PlayOneShot(Il2CppEmber.Balancing.Audio.SfxType.UiInGameButtonClick, Vector3.zero); }
+        try { voiceService?._audioService?.PlayOneShot(Il2CppEmber.Balancing.Audio.SfxType.UiInGameButtonClick, Vector3.zero); }
         catch (Exception error) { LoggerInstance.Warning($"Replay click sound: {error.Message}"); }
         string stage = "locking the results controls";
         try
@@ -1740,7 +1678,7 @@ public sealed partial class UtilityMod : MelonMod
             PreparePresentation();
             replayFrameAt = UnityEngine.Time.realtimeSinceStartupAsDouble;
             replayActiveSeconds = 0;
-            LoggerInstance.Msg($"Replay presentation: storm step {stormStep}, {feedback.Count} visual feedback cues, {shardDrops.Count} shard drops, encounter music {fightBiome}/{fightVariation}.");
+            LoggerInstance.Msg($"Replay presentation: storm step {stormStep}, {feedback.Count} visual feedback cues, {shardDrops.Count} shard drops.");
             LoggerInstance.Msg($"Replay HUD capture: {fills.Count} fill changes across {lastFill.Count} indicators; {flashes.Count} flashes, {skillCasts.Count} skill casts and {skillHits.Count} skill hits.");
             LoggerInstance.Msg($"Private runner started: {steps.Count} engine updates, {ids.Count} generated IDs, expected {result}.");
         }
@@ -2041,6 +1979,29 @@ public sealed partial class UtilityMod : MelonMod
         LoggerInstance.Msg($"Inspection card hover bound {previewAbilities.Count} ability targets and {card._equipmentSlots?.Count ?? 0} equipment slots.");
     }
 
+    private TooltipView CloneHoverTooltip(Transform parent)
+    {
+        var template = formationTooltips._tooltipView;
+        var tip = UnityEngine.Object.Instantiate(template, parent);
+        // Unity copies the live view's generated children. The cloned view's
+        // runtime section list does not necessarily track those copies.
+        var container = tip._sectionsContainer;
+        if (container && template._sectionsContainer && template._sections is { } sections)
+        {
+            for (int i = 0; i < sections.Count; i++)
+            {
+                var row = sections[i].Item1;
+                if (!row || row.transform.parent != template._sectionsContainer) continue;
+                int index = row.transform.GetSiblingIndex();
+                if (index >= container.childCount) continue;
+                var copy = container.GetChild(index).gameObject;
+                copy.SetActive(false);
+                UnityEngine.Object.Destroy(copy);
+            }
+        }
+        return tip;
+    }
+
     private void UpdatePreviewHover()
     {
         if (!hoverCard || !hoverCard.gameObject.activeInHierarchy || Mouse.current == null ||
@@ -2091,24 +2052,7 @@ public sealed partial class UtilityMod : MelonMod
         if (!formationTooltips || !formationTooltips._tooltipView) return;
         if (!previewTip)
         {
-            var template = formationTooltips._tooltipView;
-            previewTip = UnityEngine.Object.Instantiate(template, hoverCard.transform.parent);
-            // Unity copies the live view's generated children. The cloned view's
-            // runtime section list does not necessarily track those copies.
-            var container = previewTip._sectionsContainer;
-            if (container && template._sectionsContainer && template._sections is { } sections)
-            {
-                for (int i = 0; i < sections.Count; i++)
-                {
-                    var row = sections[i].Item1;
-                    if (!row || row.transform.parent != template._sectionsContainer) continue;
-                    int index = row.transform.GetSiblingIndex();
-                    if (index >= container.childCount) continue;
-                    var copy = container.GetChild(index).gameObject;
-                    copy.SetActive(false);
-                    UnityEngine.Object.Destroy(copy);
-                }
-            }
+            previewTip = CloneHoverTooltip(hoverCard.transform.parent);
             var rect = previewTip.GetComponent<RectTransform>();
             var cardRect = hoverCard.GetComponent<RectTransform>();
             rect.anchorMin = rect.anchorMax = cardRect.anchorMin;
@@ -2329,8 +2273,10 @@ public sealed partial class UtilityMod : MelonMod
     }
     public override void OnUpdate()
     {
+        UpdatePreviousRecap();
         UpdateStatsHover();
         CheckVisibleAuction();
+        UpdateShopWarnings();
         AnimateAuctionGlow();
         UpdatePityHover();
         if (!playing) UpdatePreviewHover();
@@ -2582,14 +2528,6 @@ public sealed partial class UtilityMod : MelonMod
         resultLight?.Apply();
         resultLight = null;
         if (playing && storm) storm.SetActive(stormBeforeReplay);
-        if (replayMusic && music != null)
-        {
-            music.StopEncounterBGM();
-            if (!string.IsNullOrEmpty(resultMusic)) music.StartBGM(resultMusic);
-            ApplyMusic(resultMusicState);
-            resultMusicState = null;
-        }
-        replayMusic = false;
         foreach (var batch in privateProjectiles.Values) batch.Dispose();
         privateProjectiles.Clear();
         clipRates.Clear();
@@ -2725,7 +2663,6 @@ public sealed partial class UtilityMod : MelonMod
         runner = IntPtr.Zero;
         result = SimulationResult.None;
         storm = null;
-        fightMusicState = null;
         openingLight = null;
         stormStep = -1;
         visualCalls.Clear();
@@ -2733,7 +2670,7 @@ public sealed partial class UtilityMod : MelonMod
         feedback.Clear();
         sourceVfx = null;
         leaderboardPanel = null;
-        openingAttributes.Clear(); damageHistory.Clear(); relicHistory=null; hasRelicDamage=false; statMode=0;
+        openingAttributes.Clear(); damageHistory.Clear(); relicHistory=null; hasRelicDamage=false; hasRelicSupport=false; statMode=0;
         abilityEvents.Clear(); combatantEvents.Clear();
         effectTracks.Clear(); abilityTracks.Clear(); keywordEvents.Clear(); keywordCaptureFailed=false;
         sampleTimes.Clear();
@@ -2802,7 +2739,3 @@ public sealed partial class UtilityMod : MelonMod
         combatVolumes.Clear();
     }
 }
-
-
-
-

@@ -2,6 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using HarmonyLib;
+using Il2CppInterop.Runtime;
+using Il2CppEmber.Simulation.Core.State.Effects;
+using Il2CppEmber.Balancing.SimulationBridge.Effects;
+using ItemEntry = Il2CppEmber.Balancing.Sheets.Items.ItemEntry;
+using RelicEntry = Il2CppEmber.Balancing.Sheets.Relics.RelicEntry;
 using Il2CppEmber.Balancing.SimulationBridge;
 using Il2CppEmber.Simulation.Core.Bridge;
 using Il2CppEmber.Simulation.Core.State;
@@ -69,8 +74,54 @@ public sealed partial class UtilityMod
         __state=m?.shardSource;
         if(m==null || m.playing || __instance._frame.Pointer!=m.liveFrame) return;
         m.shardSource=null;
-        if(__instance._frame.TryGetEffect(__0,out var effect) && effect is not null)
-            m.shardSource=ReadKeywordSource(()=>OriginSource(effect.OriginData)).Name;
+        var frame=__instance._frame;
+        if(!frame.TryGetEffect(__0,out var effect) || effect is null) return;
+        var origin=effect.OriginData;
+        m.shardSource=ReadKeywordSource(()=>(null,ShardOwnerName(frame,effect,origin))).Name
+            ?? ReadKeywordSource(()=>OriginSource(origin)).Name;
+    }
+
+    // The generated nullable getters can wrap a boxed ID as Nullable<T>. Invoke
+    // the getter directly and check the actual boxed type before unboxing it.
+    private static unsafe Il2CppSystem.Object ShardOwnerId<T>(EffectData effect,string getter)
+    {
+        var method=IL2CPP.il2cpp_class_get_method_from_name(IL2CPP.il2cpp_object_get_class(effect.Pointer),getter,0);
+        if(method==IntPtr.Zero) return null;
+        var error=IntPtr.Zero;
+        var boxed=IL2CPP.il2cpp_runtime_invoke(method,effect.Pointer,null,ref error);
+        if(error!=IntPtr.Zero || boxed==IntPtr.Zero ||
+            IL2CPP.il2cpp_object_get_class(boxed)!=Il2CppClassPointerStore<T>.NativeClassPtr) return null;
+        return new Il2CppSystem.Object(boxed);
+    }
+
+    private static Il2CppSystem.Guid? ShardOriginId(EffectOriginData origin)
+    {
+        if(origin is null) return null;
+        var field=IL2CPP.il2cpp_class_get_field_from_name(IL2CPP.il2cpp_object_get_class(origin.Pointer),"<OriginId>k__BackingField");
+        if(field==IntPtr.Zero) return null;
+        var boxed=IL2CPP.il2cpp_field_get_value_object(field,origin.Pointer);
+        if(boxed==IntPtr.Zero || IL2CPP.il2cpp_object_get_class(boxed)!=Il2CppClassPointerStore<Il2CppSystem.Guid>.NativeClassPtr) return null;
+        return new Il2CppSystem.Object(boxed).Unbox<Il2CppSystem.Guid>();
+    }
+
+    private static string ShardOwnerName(Frame frame,EffectData effect,EffectOriginData origin)
+    {
+        var type=origin?.OriginType ?? EffectOriginType.None;
+        if(type is EffectOriginType.Item or EffectOriginType.ItemQuest or EffectOriginType.None)
+        {
+            var id=ShardOwnerId<ItemId>(effect,"get_OwnerItemId")?.Unbox<ItemId>().Guid ?? ShardOriginId(origin);
+            if(id is {} itemId &&
+                frame.TryGetItemEntity(new ItemId(itemId),out var item) && item?.ItemEntry?.TryCast<ItemEntry>() is {} entry)
+                return SourceName(entry,entry.Title);
+        }
+        if(type is EffectOriginType.Relic or EffectOriginType.RelicQuest or EffectOriginType.None)
+        {
+            var id=ShardOwnerId<RelicId>(effect,"get_OwnerRelicId")?.Unbox<RelicId>().Guid ?? ShardOriginId(origin);
+            if(id is {} relicId &&
+                frame.TryGetRelicEntity(new RelicId(relicId),out var relic) && relic?.RelicEntry?.TryCast<RelicEntry>() is {} entry)
+                return SourceName(entry,entry.Title);
+        }
+        return null;
     }
 
     private static void LeaveShardSource(string __state)

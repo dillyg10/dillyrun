@@ -1,19 +1,74 @@
-# dillyrun - Guildrun Utility Mod
+# DillyRun for Guildrun Demo
 
 [![Download latest release](https://img.shields.io/badge/Download-latest%20release-238636)](https://github.com/dillyg10/dillyrun/releases/latest)
 
-A Windows mod for Guildrun Demo that adds fight replays, second-by-second combat stats, formation warnings, and shop reminders. Built for Guildrun Demo **0.5.14** with **MelonLoader 0.7.3**.
+DillyRun helps you review a fight, catch missed bonuses before the next one, and decide when to reroll or freeze the shop. Built for **Guildrun Demo 0.5.14** on Windows with **MelonLoader 0.7.3**.
 
-## Features
+[Post-combat](#improved-post-combat) · [Fight warnings](#fight-warnings) · [Shop](#improved-shop) · [Installation](#download-and-install) · [Changelog](CHANGELOG.md)
 
-- **Fight replays.** Replay the last recorded battle from its results or leaderboard screen. Pause, skip back to results, change battle speed, and right-click a hero on the field or in the party bar to inspect them. Playback includes health and status indicators, damage numbers, combat effects, voices, and battle music. An incomplete recording disables Replay. If playback diverges from the original, it returns to results.
-- **Advanced Stats.** Open this tab on the fight results screen to compare the whole party or inspect one hero. Graphs show damage dealt, damage taken, healing, shielding, and changes to combat stats. Switch between cumulative values and per-second changes, then hover a point or bar for its values. Relic damage gets its own selector when recorded.
-- **Combat events.** Show ability casts, Rush expirations, Stall triggers, and enemy casts and deaths on the graphs. Ally deaths have red markers. Hover a Rush marker to see its active window, including overlapping activations.
-- **Fight summary.** Results lists generated shards by source and includes them in Total Earned. Hover Total Rushes or Total Stalls in Tracker for a source breakdown and arrows to the contributing equipment, abilities, and relics.
-- **Rush and Stall counts.** Relevant tooltips and Compendium ability cards show how many current sources can trigger each keyword.
-- **Formation warnings.** Before combat, a red warning on Fight flags unmet positioning conditions. Hover Fight to see arrows to the affected equipment on the field and abilities in the party bar. The Rift Seal also warns when its wearer cannot advance a remaining class quest.
-- **Frozen shop reminder.** The Auction House shows portraits from your frozen shop. Matching auction heroes get a gold highlight and a snowflake beside their rank, even when their rank differs from the frozen offer.
-- **Shop pity bar.** Track progress toward an Act 1 A-rank or Act 2 S-rank hero. After five misses, the bar turns gold and shows the chance on the next fresh regular shop roll. Hover the bar for the rules.
+## Improved post-combat
+
+![Battle results with Tracker, Hero Stats, Advanced Stats, Rush and Stall totals, Replay, and Show recap](docs/images/post-combat.png)
+
+### Tracker and trigger counts
+
+Hover a hero’s bars to see where their damage, healing, and shielding came from. The winged boot and blue hand count **Rush** and **Stall** triggers in this fight. Hover either square to see how many times each source triggered. Red arrows point to the contributing relics, equipment, and abilities on the HUD.
+
+**Results** lists shards generated during combat alongside your battle rewards. An item such as Thief’s Dagger gets its own line, so you can tell what the dagger earned separately from its holder. **Total Earned** includes those shards.
+
+### Advanced Stats
+
+Start with the star selected to compare everyone, or pick a portrait to focus on one hero. Match the portrait borders to the lines. Hover a line to highlight that hero across all visible graphs.
+
+- Use the left buttons to explore damage dealt, damage taken, healing and shielding, or combat attributes. Look for the coin bag to inspect relic contributions.
+- Switch from totals to **Delta** to see changes each second. Hover a bar for the change and the resulting value. For example, an opening Attack bonus appears as a gain, then as a loss when it expires.
+- Use the right buttons to show ability casts, Rush expirations, Stall triggers, and enemy actions. Hover a Rush icon to highlight when it was active. Red portrait outlines mark deaths.
+
+### Replay and Show recap
+
+Click **Replay** beside Proceed on the results screen to watch a recorded fight. Pause, change speed, or right-click a hero on the field or party bar to inspect them. Fast-forward skips the rest of playback and returns to results. Replay is unavailable if the recording is incomplete.
+
+Already in the shop? Expand the damage tracker and click **Show recap** to review the previous battle without leaving your current screen. Switch between Tracker, Hero Stats, and Advanced Stats. Hover items, abilities, and stats on the hero cards, or hold Shift for more detail. Use **Close** or **×** to return.
+
+## Fight warnings
+
+![Hovering Fight draws red arrows to equipment on the field and the Emergency Rewind hourglass](docs/images/fight-warnings.png)
+
+When **Fight** pulses red, hover it and follow the arrows before starting combat. You can still fight with a warning active.
+
+### Hero positioning
+
+Check the highlighted item or ability for its placement requirement. For example, moving a hero into the right row can restore a missing bonus. The warning updates as you change your formation.
+
+### Rift Seal
+
+If the wearer’s classes can no longer advance the remaining class objectives, the arrow points to the seal. Move it to a hero whose class still needs wins.
+
+### Emergency Rewind
+
+On **Act 1’s fifth regular fight**, an arrow points to the hourglass if Emergency Rewind is still available. Trials are excluded. Hover the hourglass to see the stored shards and a reminder that a defeat will cash them in. You decide whether to use the rewind or save it.
+
+Choose which reminders appear under **Settings → DillyRun → Fight warnings**. Rift Seal, item placement, ability placement, and Emergency Rewind each have their own switch.
+
+## Improved shop
+
+![Shop with an A-rank pity tracker at 4/5, Freeze Shop and Key Fragment reminders, and Stall Active on Patient Flask](docs/images/shop.png)
+
+### Pity tracker
+
+The bar beside Proceed tracks progress toward an **A-rank hero in Act 1** or an **S-rank hero in Act 2**. In the screenshot, **4/5** means four fresh rolls have missed the target. After the fifth miss, the gold bar shows your chance on the next fresh roll. Seeing the target rank resets the counter. Frozen offers add no pity.
+
+### Auction House freeze and Key Fragment reminders
+
+Hover a pulsing **Proceed** button in the last regular shop before the first campfire. An arrow points to **Freeze Shop** so you can carry heroes into the Auction House for a chance at higher ranks. Freezing clears that reminder. At the auction, portraits show your frozen lineup, and a gold highlight and snowflake identify matching heroes.
+
+Before the first two campfires, a separate arrow points to an available, unpurchased **Key Fragment**. The extra shop after Emergency Rewind skips both reminders. Toggle them independently under **Settings → DillyRun → Shop warnings**.
+
+### Rush and Stall counters
+
+Check **Rush Active** or **Stall Active** before buying an item that benefits from triggers. In the screenshot, Patient Flask shows **Stall Active: 1**, meaning your current lineup has one eligible Stall. **Triggered** counts what has already happened in the run. **Active** counts what your current setup can trigger.
+
+These counts also appear on relevant upgrade choices and Compendium cards. Press **Tab** to see active counts in parentheses beside the run totals, including zero. Backup-only effects count in reserve, and separate timers count individually.
 
 ## Download and install
 
@@ -28,7 +83,7 @@ To uninstall dillyrun, close the game and remove Mods/dillyrun.dll.
 
 ## Build from source
 
-With the .NET 6 SDK and the game's MelonLoader-generated IL2CPP assemblies installed, run:
+With the .NET 6 SDK and the game's MelonLoader-generated IL2CPP assemblies installed, run the following command.
 
 ~~~powershell
 dotnet build mod/dillyrun.csproj -c Release
