@@ -42,6 +42,8 @@ public sealed partial class UtilityMod
         if (!warnRewind.Value || run.CurrentActIndex != 0 || run.IsEndlessMode) return null;
         // Trials can share a floor with a regular fight and add their own history entry.
         if (run.CurrentFloorIndex.CurrentValue != 4 || run.IsCurrentEncounterEventFight) return null;
+        // A solo hero is often a deliberate rewind attempt. Reserves don't count.
+        if (formationBoard._gameRegistryDataReader?.HeroesOnBoardCount() == 1) return null;
         if (!basicInfo) basicInfo = UnityEngine.Object.FindObjectOfType<BasicInfoUIPanelController>();
         if (!basicInfo || !basicInfo._stabilizerImage || basicInfo._playerReader == null ||
             !basicInfo._playerReader.IsStabilizerActive.CurrentValue) return null;

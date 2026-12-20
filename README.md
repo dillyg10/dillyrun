@@ -6,6 +6,10 @@ DillyRun lets you try builds in the Playground, revisit past runs in Match Histo
 
 [Playground](#playground) · [Match History](#match-history) · [Post-combat](#improved-post-combat) · [Fight warnings](#fight-warnings) · [Shop](#improved-shop) · [Installation](#download-and-install) · [Changelog](CHANGELOG.md)
 
+<a href="https://www.youtube.com/watch?v=vDnVbcdRzsI"><img src="https://i.ytimg.com/vi/vDnVbcdRzsI/maxresdefault.jpg" alt="Watch DillyRun’s Fight Replay, Pity Tracker, and Auction House tracker in action on YouTube" width="640"></a>
+
+[▶ Watch the DillyRun overview on YouTube](https://www.youtube.com/watch?v=vDnVbcdRzsI)
+
 ## Playground
 
 Choose **Playground** from the main menu to try a build against a fight of your choice. Practice fights stay out of Match History and leave your campaign untouched. **You can’t open the Playground while a run is active**, including through the Play buttons in Match History.
@@ -101,7 +105,7 @@ If the wearer’s classes can no longer advance the remaining class objectives, 
 
 ### Emergency Rewind
 
-On **Act 1’s fifth regular fight**, an arrow points to the hourglass if Emergency Rewind is still available. Trials are excluded. Hover the hourglass to see the stored shards and a reminder that a defeat will cash them in. You decide whether to use the rewind or save it.
+On **Act 1’s fifth regular fight**, an arrow points to the hourglass if Emergency Rewind is still available. Hover the hourglass to see the stored shards and a reminder that a defeat will cash them in. The reminder stays off during trials and when you field just one hero, even if you have heroes in reserve.
 
 Choose which reminders appear under **Settings → DillyRun → Fight warnings**. Rift Seal, item placement, ability placement, and Emergency Rewind each have their own switch.
 
