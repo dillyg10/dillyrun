@@ -35,6 +35,24 @@ public sealed partial class UtilityMod
         public Sprite Portrait;
         public readonly List<float[]> Attributes=new();
         public readonly List<int[]> Samples = new();
+        public bool IsBackup, IsRelic;
+        public bool ContributionsOnly => IsBackup || IsRelic;
+        private bool dealtDamage, receivedDamage, supported;
+
+        public void AddSample(int[] sample)
+        {
+            Samples.Add(sample);
+            dealtDamage |= sample[0]>0;
+            receivedDamage |= sample[4]>0 || sample[5]>0 || sample[6]>0;
+            supported |= sample[7]>0 || sample[8]>0;
+        }
+
+        // A contributing backup keeps its place even on tabs where it has no line.
+        public bool ShowPortrait(int mode) => IsBackup ? dealtDamage || receivedDamage || supported : VisibleIn(mode);
+
+        public bool VisibleIn(int mode) => !ContributionsOnly || (mode switch {
+            0 => dealtDamage, 1 => receivedDamage, 2 => supported, _ => false
+        });
     }
 
     private readonly Dictionary<EntityId, DamageHistory> damageHistory = new();
@@ -51,6 +69,11 @@ public sealed partial class UtilityMod
         new[] {"Attack","Magic","Attack speed","Crit","Defense","Max HP","Mana regen","Omnivamp"}
     };
     private int statMode;
+    private void SelectStatMode(int mode)
+    {
+        statMode=mode;
+        if(selectedHistory?.ShowPortrait(mode)==false) selectedHistory=null;
+    }
     private string[] Categories => StatTitles[statMode];
     private DamageHistory relicHistory;
     private readonly Dictionary<EntityId,float[]> openingAttributes=new();
@@ -59,12 +82,11 @@ public sealed partial class UtilityMod
     private Color highlightedInk;
     private StatArt statArt;
     private static readonly StatKind[] statKinds={StatKind.Attack,StatKind.Magic,StatKind.AttackSpeed,StatKind.Crit,StatKind.Defense,StatKind.MaxHealth,StatKind.ManaRegen,StatKind.OmniVamp};
-    private bool hasRelicDamage, hasRelicSupport;
-    private bool ShowRelicHistory => (statMode==0 && hasRelicDamage) || (statMode==2 && hasRelicSupport);
-    private IEnumerable<DamageHistory> VisibleHistories()
+    private IEnumerable<DamageHistory> VisibleHistories(bool portraits=false)
     {
-        foreach(var hero in damageHistory.Values) yield return hero;
-        if(ShowRelicHistory) yield return relicHistory;
+        foreach(var hero in damageHistory.Values)
+            if(portraits ? hero.ShowPortrait(statMode) : hero.VisibleIn(statMode)) yield return hero;
+        if(relicHistory?.VisibleIn(statMode)==true) yield return relicHistory;
     }
     private static readonly Color[] Inks = { new(.65f,.89f,.78f), new(.95f,.39f,.65f), new(1f,.82f,.35f), new(.57f,.72f,.96f) };
     private static readonly Color Paper = new(.075f,.105f,.105f);
@@ -82,6 +104,26 @@ public sealed partial class UtilityMod
             s.Defense.Value.AsFloat,s.MaxHealth.Value.AsFloat,s.ManaRegen.Value.AsFloat,s.OmniVamp.Value.AsFloat};
     }
 
+    private void RegisterChartHero(Il2CppEmber.Simulation.Core.State.Entities.Entity e, bool backup)
+    {
+        if (e==null || !e.IsHero || damageHistory.ContainsKey(e.Id)) return;
+        var config = e.CharacterEntry?.TryCast<HeroEntry>()?.VisualConfig;
+        var hero = new DamageHistory {
+            Ink = Color.HSVToRGB((.45f+damageHistory.Count*.618034f)%1f,.58f,.94f),
+            Name = e.GetName() + (backup ? " (Backup)" : ""),
+            Portrait = config?.SmallPortraitSprite, IsBackup = backup
+        };
+        if (!hero.Portrait) hero.Portrait = config?.SquarePortraitSprite;
+        if (!backup)
+        {
+            var initial=Attributes(e);
+            hero.Opening=openingAttributes.TryGetValue(e.Id,out var opening) ? opening : initial;
+            while(hero.Attributes.Count<sampleTimes.Count) hero.Attributes.Add(initial);
+        }
+        while(hero.Samples.Count<sampleTimes.Count) hero.Samples.Add(new int[9]);
+        damageHistory.Add(e.Id, hero);
+    }
+
     private void CaptureDamageHistory(ReadOnlyFrame frame)
     {
         if (statsCaptureFailed) return;
@@ -92,18 +134,10 @@ public sealed partial class UtilityMod
             if (sampleTimes.Count > 0 && damageHistory.Count > 0 && time < sampleTimes.Count && !terminal) return;
             if (sampleTimes.Count == 0) sampleTimes.Add(0);
             if (time < 1 && !terminal && damageHistory.Count > 0) return;
-            foreach (var e in frame.Entities)
-            {
-                if (!e.IsHero) continue;
-                if (damageHistory.ContainsKey(e.Id)) continue;
-                var config = e.CharacterEntry?.TryCast<HeroEntry>()?.VisualConfig;
-                var hero = new DamageHistory { Ink = Color.HSVToRGB((.45f+damageHistory.Count*.618034f)%1f,.58f,.94f), Name = e.GetName(), Portrait = config?.SmallPortraitSprite };
-                if (!hero.Portrait) hero.Portrait = config?.SquarePortraitSprite;
-                var initial=Attributes(e);
-                hero.Opening=openingAttributes.TryGetValue(e.Id,out var opening) ? opening : initial;
-                while(hero.Samples.Count<sampleTimes.Count){hero.Samples.Add(new int[9]);hero.Attributes.Add(initial);}
-                damageHistory.Add(e.Id, hero);
-            }
+            foreach (var e in frame.Entities) RegisterChartHero(e,false);
+            // Backup effects are credited to the reserve entity's own ID in BattleStats.
+            var reserves=frame.Frame?.ReserveEntities;
+            if(reserves!=null) foreach(var e in reserves) RegisterChartHero(e,true);
             if (time < sampleTimes.Count && !terminal) return;
             if (time <= sampleTimes[sampleTimes.Count - 1]) return;
             sampleTimes.Add(terminal ? time : sampleTimes.Count);
@@ -112,12 +146,14 @@ public sealed partial class UtilityMod
             var stats = frame.Stats;
             foreach (var pair in damageHistory)
             {
-                if(pair.Value.Attributes.Count<sampleTimes.Count) pair.Value.Attributes.Add(pair.Value.Attributes[pair.Value.Attributes.Count-1]);
+                if(!pair.Value.ContributionsOnly && pair.Value.Attributes.Count<sampleTimes.Count)
+                    pair.Value.Attributes.Add(pair.Value.Attributes[pair.Value.Attributes.Count-1]);
                 int total = stats.GetTotalDamageDealt(pair.Key);
                 int ability = stats.GetTotalAbilityDamageDealt(pair.Key);
                 int attack = stats.GetTotalAutoAttackDamageDealt(pair.Key);
-                stats._shieldAppliedToAlliesPerCharacter.TryGetValue(pair.Key,out int shields);
-                pair.Value.Samples.Add(new[] {total, ability, attack, total-ability-attack,
+                if(!stats._shieldAppliedToAlliesPerCharacter.TryGetValue(pair.Key,out int shields) && pair.Value.ContributionsOnly)
+                    shields=stats.GetTotalStatusStacksApplied(pair.Key,Sources.Characters.Attacks.StatusType.Shield);
+                pair.Value.AddSample(new[] {total, ability, attack, total-ability-attack,
                     stats.GetTotalDamageTaken(pair.Key),stats.GetTotalMitigatedDamage(pair.Key),stats.GetTotalShieldDamageTaken(pair.Key),
                     stats.GetTotalHealingApplied(pair.Key),shields});
             }
@@ -130,12 +166,10 @@ public sealed partial class UtilityMod
                 if(pair.Key.StatusType==Sources.Characters.Attacks.StatusType.Shield) relicShield+=pair.Value;
             if(relicHistory==null)
             {
-                relicHistory=new DamageHistory { Name="Relics", Ink=new Color(1f,.78f,.27f) };
+                relicHistory=new DamageHistory { Name="Relics", Ink=new Color(1f,.78f,.27f), IsRelic=true };
                 relicHistory.Samples.Add(new int[9]);
             }
-            hasRelicDamage |= relicDamage>0;
-            hasRelicSupport |= relicShield>0 || relicHealing>0;
-            relicHistory.Samples.Add(new[] {relicDamage,0,0,relicDamage,0,0,0,relicHealing,relicShield});
+            relicHistory.AddSample(new[] {relicDamage,0,0,relicDamage,0,0,0,relicHealing,relicShield});
         }
         catch (Exception error)
         {
@@ -379,7 +413,7 @@ public sealed partial class UtilityMod
         }
         int index = 0;
         var selectors=new List<DamageHistory>{null};
-        selectors.AddRange(VisibleHistories());
+        selectors.AddRange(VisibleHistories(portraits: true));
         float width = Mathf.Min(.085f,.74f/selectors.Count);
         foreach (var hero in selectors)
         {
@@ -416,7 +450,7 @@ public sealed partial class UtilityMod
             var rect=tools[i]=Area(page,ToolNames[i],category?.03f:.97f,category?.69f-mode*.14f:i==8?.065f:i>=3?.395f-(i-3)*.11f:i==2?.55f:.69f,0,0);
             rect.sizeDelta=Vector2.one*Mathf.Min(page.rect.width*.048f,page.rect.height*.115f);
             rect.pivot=new Vector2(.5f,.5f);
-            StatsButton(rect,"",()=>{if(category){statMode=mode;if(!ShowRelicHistory && selectedHistory==relicHistory) selectedHistory=null;OpenStats();} else if(tool>=3){if(tool==3) showAbilityEvents=!showAbilityEvents; else if(tool==4) showRush=!showRush; else if(tool==5) showStall=!showStall; else showEnemies=!showEnemies; OpenStats();} else if(tool>0){deltaMode=tool==2;OpenStats();}},category ? statMode==mode : (i==3 ? showAbilityEvents : i==4 ? showRush : i==5 ? showStall : i==8 ? showEnemies : deltaMode?i==2:i==1));
+            StatsButton(rect,"",()=>{if(category){SelectStatMode(mode);OpenStats();} else if(tool>=3){if(tool==3) showAbilityEvents=!showAbilityEvents; else if(tool==4) showRush=!showRush; else if(tool==5) showStall=!showStall; else showEnemies=!showEnemies; OpenStats();} else if(tool>0){deltaMode=tool==2;OpenStats();}},category ? statMode==mode : (i==3 ? showAbilityEvents : i==4 ? showRush : i==5 ? showStall : i==8 ? showEnemies : deltaMode?i==2:i==1));
             if(category)
             {
                 if(mode==3)
@@ -443,7 +477,18 @@ public sealed partial class UtilityMod
             }
         }
         chartIndices.Clear();
-        for(int c=0;c<Categories.Length;c++)
+        bool emptyBackup=selectedHistory?.IsBackup==true && !selectedHistory.VisibleIn(statMode);
+        if(emptyBackup)
+        {
+            string message=statMode switch {
+                0 => selectedHistory.Name+" dealt no damage this fight.",
+                1 => selectedHistory.Name+" took no damage this fight.",
+                2 => selectedHistory.Name+" applied no healing or shielding this fight.",
+                _ => "Backups have no on-field attribute history."
+            };
+            StatsText(Area(page,"No contributions",.09f,.38f,.82f,.15f),message,18);
+        }
+        for(int c=0;!emptyBackup && c<Categories.Length;c++)
         {
             if(statMode==3 && c>=6)
             {
@@ -456,7 +501,7 @@ public sealed partial class UtilityMod
         }
         var chartParent=page;
         statViewport=null;
-        if(statMode==3)
+        if(statMode==3 && !emptyBackup)
         {
             statViewport=Area(page,"Stat viewport",.082f,.026f,.823f,.801f);
             Paint(statViewport,Color.clear);
@@ -539,9 +584,13 @@ public sealed partial class UtilityMod
         var plot=plots[c]=Area(card,"Plot",.105f,baseline,.86f,.77f-baseline);
         int last=sampleTimes.Count-1;
         float max=0,min=0;
+        int count=0;
         foreach(var hero in VisibleHistories())
             if(selectedHistory==null || selectedHistory==hero)
+            {
+                count++;
                 for(int i=0;i<=last;i++) {float value=Value(hero,c,i); max=Math.Max(max,value); min=Math.Min(min,value);}
+            }
         if(max==min) max=min+1;
         chartMax[c]=max; chartMin[c]=min;
         rushBands[c]=Area(plot,"Rush interval",0,0,0,1);
@@ -558,7 +607,7 @@ public sealed partial class UtilityMod
         StatsText(Area(card,"Zero",0,baseline-.06f,.14f,.13f),min.ToString("#,0.##"),14);
         StatsText(Area(card,"Start",.09f,.02f,.1f,.14f),"0s",14);
         StatsText(Area(card,"End",.82f,.02f,.16f,.14f),duration.ToString("0.#")+"s",14);
-        int series=0,count=selectedHistory==null ? damageHistory.Count+(ShowRelicHistory?1:0) : 1;
+        int series=0;
         foreach(var hero in VisibleHistories())
         {
             if(selectedHistory!=null && selectedHistory!=hero) continue;

@@ -174,7 +174,52 @@ public sealed partial class UtilityMod
     private static string StripActiveCounts(string text)
     {
         return string.Join("\n",Array.FindAll((text??"").Split('\n'),line=>
-            !Regex.IsMatch(PlainCountText(line),@"^\s*(Rush|Stall) Active:\s*\d+\s*$")));
+            !Regex.IsMatch(PlainCountText(line),@"^\s*(Rush|Stall)\s+Active:\s*\d+\s*$",RegexOptions.IgnoreCase)));
+    }
+
+    // Upgrade views can rewrite the TMP label after SetChoice, including on
+    // pointer exit and when toggling Shift. Track only the current card's variants.
+    private sealed class UpgradeCounts
+    {
+        public TMP_Text Label;
+        public string LastText, Counts;
+        private readonly HashSet<string> variants=new(StringComparer.Ordinal);
+
+        public string Remember(string text)
+        {
+            if(string.IsNullOrWhiteSpace(text)) return text;
+            string body=StripActiveCounts(text).TrimEnd('\r','\n');
+            variants.Add(PlainCountText(body));
+            return body+"\n"+Counts;
+        }
+
+        public string Restore(string text)
+        {
+            if(string.IsNullOrWhiteSpace(text) || text==LastText) return text;
+            string body=StripActiveCounts(text).TrimEnd('\r','\n');
+            return variants.Contains(PlainCountText(body)) ? body+"\n"+Counts : text;
+        }
+    }
+
+    private readonly List<UpgradeCounts> upgradeCounts=new();
+    private void RefreshUpgradeCounts()
+    {
+        for(int i=upgradeCounts.Count-1;i>=0;i--)
+        {
+            var card=upgradeCounts[i];
+            if(!card.Label)
+            {
+                upgradeCounts.RemoveAt(i);
+                continue;
+            }
+            // A choice may be populated before the picker opens, or hidden
+            // temporarily while the player checks the shop.
+            if(!card.Label.isActiveAndEnabled) continue;
+            string current=card.Label.text;
+            if(current==card.LastText) continue;
+            card.LastText=card.Restore(current);
+            if(card.LastText!=current) card.Label.text=card.LastText;
+        }
     }
     private static string FormatActive(string keyword,int value,string template)
     {
@@ -192,6 +237,8 @@ public sealed partial class UtilityMod
 
     private static void AnnotateKeywordLabels(Transform root,TooltipView tooltip=null,bool itemTooltip=false)
     {
+        // History owns the entire snapshot, including totals and active sources.
+        if (tooltip && tooltip==renderingHistoryTip) return;
         // Unity may retain old child objects until the end of the frame.
         // Only the native section list belongs to this tooltip population.
         var labels=new List<TMP_Text>();
@@ -210,9 +257,14 @@ public sealed partial class UtilityMod
                 }
             }
         }
-        else labels.AddRange(root.GetComponentsInChildren<TMP_Text>(true));
+        else
+        {
+            labels.AddRange(root.GetComponentsInChildren<TMP_Text>(true));
+            // A pooled choice can now describe an entirely different upgrade.
+            instance?.upgradeCounts.RemoveAll(c=>!c.Label || labels.Contains(c.Label));
+        }
         int Priority(TMP_Text text)=>priorities.TryGetValue(text.GetInstanceID(),out var value)?value:0;
-        TMP_Text description=null,counter=null,hint=null;
+        TMP_Text description=null,counter=null,hint=null,detailDescription=null,detailCounter=null;
         bool hasRush=false,hasStall=false;
         string rushTemplate=null,stallTemplate=null;
         foreach(var label in labels)
@@ -225,6 +277,7 @@ public sealed partial class UtilityMod
                 foreach(Capture keyword in match.Groups["k"].Captures)
                 {
                     if(!description || Priority(label)>Priority(description)) description=label;
+                    if(Priority(label)==0 && !detailDescription) detailDescription=label;
                     if(keyword.Value.Equals("Rush",StringComparison.OrdinalIgnoreCase)) hasRush=true;
                     else hasStall=true;
                 }
@@ -233,6 +286,7 @@ public sealed partial class UtilityMod
                 var match=TriggerCounter.Match(PlainCountText(line));
                 if(!match.Success) continue;
                 if(!counter || Priority(label)>=Priority(counter)) counter=label;
+                if(Priority(label)==0) detailCounter=label;
                 if(match.Groups[1].Value.Equals("Rush",StringComparison.OrdinalIgnoreCase)) rushTemplate=line;
                 else stallTemplate=line;
             }
@@ -252,22 +306,35 @@ public sealed partial class UtilityMod
             if(before.name.StartsWith(tooltip._separatorPrefab.name,StringComparison.Ordinal)) divider=before;
         }
         var target=counter?counter:description;
+        if(!tooltip)
+        {
+            var watch=new UpgradeCounts { Label=target, Counts=counts };
+            watch.LastText=watch.Remember(target.text);
+            target.text=watch.LastText;
+            var card=target.GetComponentInParent<SpecializationChoice>();
+            if(card && card._descriptionText==target)
+            {
+                card._formattedText=watch.Remember(card._formattedText);
+                card._detailsText=watch.Remember(card._detailsText);
+            }
+            var rankCard=target.GetComponentInParent<RankChoice>();
+            if(rankCard && rankCard._modifierDescriptionText==target)
+            {
+                rankCard._formattedText=watch.Remember(rankCard._formattedText);
+                rankCard._detailsText=watch.Remember(rankCard._detailsText);
+            }
+            instance?.upgradeCounts.Add(watch);
+            return;
+        }
+        // A trigger total can be confined to the expanded tooltip. Prefer a
+        // shared label, otherwise annotate each mutually exclusive version.
+        if(!itemTooltip && Priority(description)>Priority(target)) target=description;
         bool conditionalItem=itemTooltip && !counter && target.GetComponentInParent<ConditionalBonusView>();
         string spacing=conditionalItem ? "\n\n" : "\n";
         string Append(string text)=>StripActiveCounts(text).TrimEnd('\r','\n')+spacing+counts;
         target.text=Append(target.text);
-        var card=target.GetComponentInParent<Il2CppEmber.Scopes.GameRun.UI.HeroSpecializations.SpecializationChoiceView>();
-        if(card && card._descriptionText==target)
-        {
-            card._formattedText=Append(card._formattedText);
-            if(!string.IsNullOrEmpty(card._detailsText)) card._detailsText=Append(card._detailsText);
-        }
-        var rankCard=target.GetComponentInParent<RankChoice>();
-        if(rankCard && rankCard._modifierDescriptionText==target)
-        {
-            rankCard._formattedText=Append(rankCard._formattedText);
-            if(!string.IsNullOrEmpty(rankCard._detailsText)) rankCard._detailsText=Append(rankCard._detailsText);
-        }
+        var detail=detailCounter?detailCounter:detailDescription;
+        if(!itemTooltip && Priority(target)==1 && detail) detail.text=Append(detail.text);
         if(tooltip && hintRow && !divider)
         {
             int previous=root.childCount;
@@ -276,10 +343,10 @@ public sealed partial class UtilityMod
         }
     }
 
-    private static void CountPartyKeywords(out int rush,out int stall)
+    private sealed class KeywordTally
     {
-        int r=0,s=0;
-        void Count(Effects effects,bool hasRush=false,bool hasStall=false,bool reserve=false,bool backup=false)
+        internal int r,s;
+        internal void Count(Effects effects,bool hasRush=false,bool hasStall=false,bool reserve=false,bool backup=false)
         {
             int regularRush = 0, regularStall = 0, backupRush = 0, backupStall = 0;
             if (effects != null)
@@ -312,13 +379,18 @@ public sealed partial class UtilityMod
                 s += Math.Max(regularStall, hasStall ? 1 : 0);
             }
         }
+    }
+
+    private static void CountPartyKeywords(out int rush,out int stall)
+    {
+        var tally=new KeywordTally();
         foreach(var slot in UnityEngine.Object.FindObjectsOfType<BottomHeroView>(true))
         {
             if(slot.IsEmpty) continue;
             bool reserve = slot.IsReserveSlot;
             foreach(var item in slot._itemSlotViews)
                 if(item && item._activeSlotParent && item._activeSlotParent.activeSelf)
-                    Count(item._itemTooltipSource?._itemEntry?.TryCast<Sheets.Items.ItemEntry>()?.GetAllEffects(),reserve:reserve);
+                    tally.Count(item._itemTooltipSource?._itemEntry?.TryCast<Sheets.Items.ItemEntry>()?.GetAllEffects(),reserve:reserve);
             if(!slot._abilitiesView) continue;
             foreach(var view in slot._abilitiesView._abilities)
             {
@@ -327,7 +399,7 @@ public sealed partial class UtilityMod
                 var active=source?._activeAbilityEntry?.TryCast<Sheets.Abilities.ActiveAbilities.ActiveAbilityEntry>();
                 if(active is not null)
                 {
-                    Count(active.GetAllEffects(),!reserve && active.RushDuration.RawValue>0,
+                    tally.Count(active.GetAllEffects(),!reserve && active.RushDuration.RawValue>0,
                         !reserve && active.StallDuration.RawValue>0,reserve);
                 }
                 else
@@ -338,14 +410,14 @@ public sealed partial class UtilityMod
                     if (reserve && modifier?._tags != null)
                         foreach (var tag in modifier._tags)
                             backup |= string.Equals(tag,"Backup",StringComparison.OrdinalIgnoreCase);
-                    Count(passive?.GetAllEffects() ?? modifier?.GetAllEffects(),reserve:reserve,backup:backup);
+                    tally.Count(passive?.GetAllEffects() ?? modifier?.GetAllEffects(),reserve:reserve,backup:backup);
                 }
             }
         }
         var relics=UnityEngine.Object.FindObjectOfType<RelicUIController>(true);
         if(relics && relics._relicViews!=null)
             foreach(var pair in relics._relicViews)
-                if(pair.Value) Count(pair.Value._relicInstanceTooltipSource?._relicEntry?.TryCast<Sheets.Relics.RelicEntry>()?.GetAllEffects());
-        rush=r; stall=s;
+                if(pair.Value) tally.Count(pair.Value._relicInstanceTooltipSource?._relicEntry?.TryCast<Sheets.Relics.RelicEntry>()?.GetAllEffects());
+        rush=tally.r; stall=tally.s;
     }
 }

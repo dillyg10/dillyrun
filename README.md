@@ -2,9 +2,64 @@
 
 [![Download latest release](https://img.shields.io/badge/Download-latest%20release-238636)](https://github.com/dillyg10/dillyrun/releases/latest)
 
-DillyRun helps you review a fight, catch missed bonuses before the next one, and decide when to reroll or freeze the shop. Built for **Guildrun Demo 0.5.14** on Windows with **MelonLoader 0.7.3**.
+DillyRun lets you try builds in the Playground, revisit past runs in Match History, and see what happened in a fight. It also helps you catch missed bonuses before combat and decide when to reroll or freeze the shop. Built for **Guildrun Demo 0.5.14** on Windows with **MelonLoader 0.7.3**.
 
-[Post-combat](#improved-post-combat) · [Fight warnings](#fight-warnings) · [Shop](#improved-shop) · [Installation](#download-and-install) · [Changelog](CHANGELOG.md)
+[Playground](#playground) · [Match History](#match-history) · [Post-combat](#improved-post-combat) · [Fight warnings](#fight-warnings) · [Shop](#improved-shop) · [Installation](#download-and-install) · [Changelog](CHANGELOG.md)
+
+## Playground
+
+Choose **Playground** from the main menu to try a build against a fight of your choice. Practice fights stay out of Match History and leave your campaign untouched. **You can’t open the Playground while a run is active**, including through the Play buttons in Match History.
+
+![Playground board with a party hero, a reserve hero, equipment, and the Change Fight button](docs/images/playground.png)
+
+### Build your team
+
+Click an empty party or reserve slot to add a hero. Pick a B-rank specialization, try different class upgrades, and equip items. Search by name, description, or base stat. For example, `omnivamp` finds items with that stat, and `attack` skips items that only give Attack Speed.
+
+| Add heroes to your lineup | Compare specializations before choosing one |
+| --- | --- |
+| ![Searchable party picker with hero portraits](docs/images/playground-party.png) | ![Ming’s three B-rank choices and their effects](docs/images/playground-specializations.png) |
+
+Use the **+** under your relics to add one. You can also edit individual stats and set your shard balance, shards generated, Rush and Stall counts, and rerolls. This lets you try a late-run build without playing through the earlier fights.
+
+### Pick an opponent
+
+Open **Change Fight** to browse enemy formations by act and floor, try a challenge, or jump to an Endless floor. To make your own encounter, add enemies, drag them into position, and adjust their stats individually.
+
+![Change Fight showing six enemy formation previews for Act 2, Floor 7](docs/images/playground-fights.png)
+
+| Search for a relic | Build a custom encounter |
+| --- | --- |
+| ![Add Relic picker showing relic names and icons](docs/images/playground-relics.png) | ![Adding Frost Dragons with the enemy picker](docs/images/playground-enemies.png) |
+
+Click **Fight**, review the results, then choose **Proceed** to return to the board. Change one thing and try again. Press **H** to hide or show the editor controls. **Leave** saves your standalone layout for next time. Playground can also open layouts saved by the standalone Integrated Sandbox.
+
+**Known issue** — Repeating the same setup can produce small differences in combat, including which attacks crit and which enemies get targeted.
+
+## Match History
+
+Open **Match History** from the main menu or the Escape menu. **Runs from before you installed DillyRun are included** if Guildrun’s local log archives still contain them. DillyRun imports those logs on first use and records new runs directly, including your B-rank choices. History is saved locally in `UserData/DillyRun/MatchHistory` under the game folder.
+
+![Match History with final party and reserve lineups, upgrades, items, relics, and run counters](docs/images/match-history.png)
+
+### Find a build
+
+Each row shows the result, difficulty, duration, final party and reserve, equipment, upgrades, relics, and totals for Rush, Stall, and shards generated. Hover portraits and icons to inspect the build.
+
+- Search for several terms together with commas, such as `Ming, Red Rift, Tempered`.
+- **Advanced Search** lets you combine filters for result, difficulty, hero, item, relic, specialization, and class upgrade. Search the choices by name or tooltip text.
+- By default, search checks the final lineup. Turn on **Search fights** to find builds you used earlier, even if you later sold a hero or changed their upgrades. All terms must match within the same fight or the final row.
+- Older logs sometimes leave a B-rank choice uncertain. Hover **?** to see the candidates and use **Possible matches** to include them in a search.
+
+### Revisit a fight
+
+Click a run to see how your team changed from fight to fight. Each row shows the opponents, how long the battle lasted, the result, and the items and relics you had at the time. A gray portrait with a skull marks a fallen hero.
+
+![Expanded run with both teams, fight durations, defeated heroes, and Play buttons](docs/images/match-history-fights.png)
+
+Choose **Play** to load a copy of that fight into the Playground. Try a different formation or upgrade, then **Leave** to return to the same spot in Match History. Your original record stays intact. If an old log leaves a specialization marked **?**, the Playground selects the first listed option. You can change it before fighting.
+
+You can browse history during a run, but **Play** stays disabled until the run ends. To watch a recorded fight as it happened, use [Replay on the results screen](#replay-and-show-recap).
 
 ## Improved post-combat
 
@@ -18,7 +73,7 @@ Hover a hero’s bars to see where their damage, healing, and shielding came fro
 
 ### Advanced Stats
 
-Start with the star selected to compare everyone, or pick a portrait to focus on one hero. Match the portrait borders to the lines. Hover a line to highlight that hero across all visible graphs.
+Start with the star selected to compare everyone, or pick a portrait to focus on one hero. Match the portrait borders to the lines. Hover a line to highlight that hero across all visible graphs. Backup heroes who contributed damage, healing, or shielding keep their portraits across tabs, even on charts where they have no line.
 
 - Use the left buttons to explore damage dealt, damage taken, healing and shielding, or combat attributes. Look for the coin bag to inspect relic contributions.
 - Switch from totals to **Delta** to see changes each second. Hover a bar for the change and the resulting value. For example, an opening Attack bonus appears as a gain, then as a loss when it expires.
@@ -26,7 +81,7 @@ Start with the star selected to compare everyone, or pick a portrait to focus on
 
 ### Replay and Show recap
 
-Click **Replay** beside Proceed on the results screen to watch a recorded fight. Pause, change speed, or right-click a hero on the field or party bar to inspect them. Fast-forward skips the rest of playback and returns to results. Replay is unavailable if the recording is incomplete.
+Click **Replay** beside Proceed on the results screen to watch a recorded fight. Pause, change speed, or click a hero or enemy on the field to inspect their stats at that point in the replay. You can also right-click a hero on the party bar. Fast-forward skips the rest of playback and returns to results. Replay is unavailable if the recording is incomplete.
 
 Already in the shop? Expand the damage tracker and click **Show recap** to review the previous battle without leaving your current screen. Switch between Tracker, Hero Stats, and Advanced Stats. Hover items, abilities, and stats on the hero cards, or hold Shift for more detail. Use **Close** or **×** to return.
 

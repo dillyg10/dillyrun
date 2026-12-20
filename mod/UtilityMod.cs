@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.3.0", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.0", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;
@@ -256,7 +256,7 @@ public sealed partial class UtilityMod : MelonMod
     private bool paused;
     private GameObject pauseRoot, summaryRow;
     private HeroCardView inspectionCard;
-    private EntityId inspectedHero;
+    private EntityId inspectedEntity;
     private int displayedStep = -1;
     private RectTransform proceedRect;
     private Vector2 oldMin, oldMax, oldSize, oldPosition;
@@ -672,6 +672,7 @@ public sealed partial class UtilityMod : MelonMod
         }
 
         instance = this;
+        SetupHistory();
         SetupWarningOptions();
         try
         {
@@ -735,6 +736,12 @@ public sealed partial class UtilityMod : MelonMod
         instance = null;
             LoggerInstance.Warning($"Replay hooks unavailable: {error}");
         }
+        try
+        {
+            Playground.Host.Install(HarmonyInstance, message => LoggerInstance.Msg(message),
+                message => LoggerInstance.Warning(message));
+        }
+        catch (Exception error) { LoggerInstance.Warning($"Playground unavailable: {error}"); }
     }
 
     private void BlockDuringReplay(Type controller, string method)
@@ -758,16 +765,32 @@ public sealed partial class UtilityMod : MelonMod
 
     public override void OnDeinitializeMelon()
     {
+        Playground.Host.Shutdown();
+        historyReturn=null;
+        mainHistoryButton=null;
+        historyCancel?.Cancel();
+        CloseHistory();
+        DiscardParkedHistory();
         ClearAuctionMarks();
         instance = null;
         HarmonyInstance.UnpatchSelf();
         Clear();
     }
 
-    public override void OnSceneWasUnloaded(int buildIndex, string sceneName) { ClearAuctionMarks();
+    public override void OnSceneWasLoaded(int buildIndex, string sceneName) =>
+        Playground.Editor.SceneLoaded(sceneName);
+
+    public override void OnSceneWasUnloaded(int buildIndex, string sceneName)
+    {
+        // Unloading an additive Playground thumbnail leaves the battle active.
+        if (Playground.Editor.PreviewUnloaded(sceneName)) return;
+        ClearAuctionMarks();
+        DiscardParkedHistory();
         foreach (var binding in System.Linq.Enumerable.ToArray(partyBindings))
             if (!binding.Value.Slot) partyBindings.Remove(binding.Key);
-        placedCells.Clear(); Clear(); }
+        placedCells.Clear();
+        Clear();
+    }
 
     private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(UtilityMod), name);
 
@@ -1200,6 +1223,7 @@ public sealed partial class UtilityMod : MelonMod
     public override void OnLateUpdate()
     {
         RefreshActiveCounts();
+        RefreshUpgradeCounts();
         if (playing) { ApplyRecordedPoses(); return; }
         if (runner == IntPtr.Zero || invalid) return;
         CapturePresentationClock();
@@ -1711,7 +1735,7 @@ public sealed partial class UtilityMod : MelonMod
         var press = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
         press.callback.AddListener((UnityAction<BaseEventData>)(Action<BaseEventData>)(data => {
             var pointer = data.TryCast<PointerEventData>();
-            if (pointer != null && pointer.button == PointerEventData.InputButton.Right)
+            if (pointer != null && pointer.button is PointerEventData.InputButton.Right or PointerEventData.InputButton.Left)
                 queuedInspectPoint = pointer.position;
         }));
         trigger.triggers.Add(press);
@@ -1979,9 +2003,10 @@ public sealed partial class UtilityMod : MelonMod
         LoggerInstance.Msg($"Inspection card hover bound {previewAbilities.Count} ability targets and {card._equipmentSlots?.Count ?? 0} equipment slots.");
     }
 
-    private TooltipView CloneHoverTooltip(Transform parent)
+    private TooltipView CloneHoverTooltip(Transform parent) => CloneHoverTooltip(parent,formationTooltips._tooltipView);
+
+    private static TooltipView CloneHoverTooltip(Transform parent,TooltipView template)
     {
-        var template = formationTooltips._tooltipView;
         var tip = UnityEngine.Object.Instantiate(template, parent);
         // Unity copies the live view's generated children. The cloned view's
         // runtime section list does not necessarily track those copies.
@@ -2088,7 +2113,7 @@ public sealed partial class UtilityMod : MelonMod
 
     private Vector2? queuedInspectPoint;
     private bool rightWasDown;
-    private void InspectReplayHero()
+    private void InspectReplayCharacter()
     {
         try
         {
@@ -2112,7 +2137,7 @@ public sealed partial class UtilityMod : MelonMod
                 int candidates = 0;
                 foreach (var entity in frame.Entities)
                 {
-                    if (!entity.IsAlive() || (!entity.IsHero && !heroMapping.ContainsKey(entity.Id)) ||
+                    if (!entity.IsAlive() || (!entity.IsHero && !heroMapping.ContainsKey(entity.Id) && !enemyIds.Contains(entity.Id)) ||
                         !replayViews._entityViews.TryGetValue(entity.Id, out var view) || !view) continue;
                     candidates++;
                     if (bars.TryGetValue(entity.Id, out var bar) && bar && bar._healthBarImage &&
@@ -2172,9 +2197,14 @@ public sealed partial class UtilityMod : MelonMod
                 }
                 if (!picked.HasValue)
                 {
-                    LoggerInstance.Msg($"No replay hero hit among {candidates} visible candidates at {Screen.width}x{Screen.height}.");
-                    ResetReplayHover();
-            if (inspectionCard) inspectionCard.gameObject.SetActive(false);
+                    LoggerInstance.Msg($"No replay character hit among {candidates} visible candidates at {Screen.width}x{Screen.height}.");
+                    HideReplayInspection();
+                    return;
+                }
+                HideReplayInspection();
+                if (enemyIds.Contains(picked.Value))
+                {
+                    ShowReplayEnemy(picked.Value,frame);
                     return;
                 }
                 if (!battleUi._gameRegistryReader.TryGetHeroData(picked.Value, out var hero) &&
@@ -2189,29 +2219,7 @@ public sealed partial class UtilityMod : MelonMod
                     if (!panelView || !panelView._heroCardPrefab || panelView._viewFactory == null)
                         throw new InvalidOperationException("Native hero card factory unavailable.");
                     inspectionCard = panelView._viewFactory.Create<HeroCardView>(panelView._heroCardPrefab, replayOverlay.transform);
-                    var rect = inspectionCard.GetComponent<RectTransform>();
-                    rect.anchorMin = rect.anchorMax = new Vector2(1, .5f);
-                    rect.pivot = new Vector2(1, .5f);
-                    // The navigation prefab and the battle HUD use different canvas scales.
-                    var overlay = replayOverlay.GetComponent<RectTransform>();
-                    rect.localScale = Vector3.one * (overlay.rect.height / 1080f);
-                    rect.anchoredPosition = new Vector2(-8, -overlay.rect.height * .04f);
-                    if (nativeCardRect)
-                    {
-                        var nativeCanvas = nativeCardRect.GetComponentInParent<Canvas>().rootCanvas;
-                        var cardCamera = nativeCanvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : nativeCanvas.worldCamera;
-                        var origin = RectTransformUtility.WorldToScreenPoint(cardCamera, nativeCardRect.position);
-                        var up = RectTransformUtility.WorldToScreenPoint(cardCamera, nativeCardRect.TransformPoint(Vector3.up));
-                        rect.anchorMin = rect.anchorMax = new Vector2(origin.x / Screen.width, origin.y / Screen.height);
-                        rect.pivot = nativeCardRect.pivot;
-                        rect.sizeDelta = nativeCardRect.rect.size;
-                        rect.localScale = Vector3.one * (Vector2.Distance(up, origin) * overlay.rect.height / Screen.height);
-                        rect.anchoredPosition = Vector2.zero;
-                    }
-                    var group = inspectionCard.GetComponent<CanvasGroup>();
-                    if (!group) group = inspectionCard.gameObject.AddComponent<CanvasGroup>();
-                    group.blocksRaycasts = true;
-                    group.interactable = false;
+                    PositionInspectionCard(inspectionCard.GetComponent<RectTransform>(),nativeCardRect);
                 }
                 inspectionCard.gameObject.SetActive(true);
                 inspectionCard.SetHero(hero);
@@ -2249,15 +2257,20 @@ public sealed partial class UtilityMod : MelonMod
                         image.canvasRenderer.SetColor(Color.white);
                     }
                 LoggerInstance.Msg($"Inspecting replay hero {picked.Value} at update {nextStep}.");
-                inspectedHero = picked.Value;
+                inspectedEntity = picked.Value;
                 displayedStep = -1;
+            }
+            if (enemyInspection && enemyInspection.gameObject.activeSelf)
+            {
+                UpdateReplayEnemy(frame);
+                return;
             }
             if (!inspectionCard || !inspectionCard.gameObject.activeSelf) return;
             UpdatePreviewHover();
             if (displayedStep == nextStep) return;
-            if (!frame.TryGetEntity(inspectedHero, out var selected)) { ResetReplayHover(); inspectionCard.gameObject.SetActive(false); return; }
+            if (!frame.TryGetEntity(inspectedEntity, out var selected)) { HideReplayInspection(); return; }
             inspectionCard.SetStatsFromCharacter(selected.Cast<IReadOnlyCharacter>());
-            int hp = expectedHp.TryGetValue(inspectedHero, out var saved) ? saved.Displayed : selected.CurrentHealth;
+            int hp = expectedHp.TryGetValue(inspectedEntity, out var saved) ? saved.Displayed : selected.CurrentHealth;
             inspectionCard._healthText.text = hp.ToString("N0");
             inspectionCard._healthSlider.normalizedValue = hp / (float)Math.Max(1, selected.Stats.MaxHealth.Value.AsInt);
             if (inspectionCard._manaText) inspectionCard._manaText.text = selected.CurrentMana.ToString("N0");
@@ -2266,13 +2279,14 @@ public sealed partial class UtilityMod : MelonMod
         }
         catch (Exception error)
         {
-            ResetReplayHover();
-            if (inspectionCard) inspectionCard.gameObject.SetActive(false);
-            LoggerInstance.Warning($"Replay hero inspection unavailable: {error}");
+            HideReplayInspection();
+            LoggerInstance.Warning($"Replay character inspection unavailable: {error}");
         }
     }
     public override void OnUpdate()
     {
+        Playground.Host.Tick();
+        if (UpdateHistory()) return;
         UpdatePreviousRecap();
         UpdateStatsHover();
         CheckVisibleAuction();
@@ -2313,7 +2327,7 @@ public sealed partial class UtilityMod : MelonMod
         replayFrameAt = frameNow;
         if (MenuSuspendsReplay()) return;
         SyncSpeedTargets();
-        InspectReplayHero();
+        InspectReplayCharacter();
         if (returnAt >= 0)
         {
             DrawDamageNumbers(Mathf.Max(0, 3f - (returnAt - UnityEngine.Time.unscaledTime)));
@@ -2456,6 +2470,8 @@ public sealed partial class UtilityMod : MelonMod
             if (!bars.TryGetValue(e.Id, out var bar))
             {
                 bar = UnityEngine.Object.Instantiate(battleUi._healthBarPrefab, replayOverlay.transform, false);
+                // Pass pointer presses through to the replay's board hit test.
+                foreach (var graphic in bar.GetComponentsInChildren<Graphic>(true)) graphic.raycastTarget=false;
                 bars.Add(e.Id, bar);
                 int maxMana = e.Stats.MaxMana.Value.AsInt;
                 bar.Initialize(e.GetName(), maxHealth, e.CurrentHealth, 0, e.CurrentMana, maxMana, e.IsHero, maxMana > 0, new Il2CppSystem.Nullable<int>(0));
@@ -2586,6 +2602,7 @@ public sealed partial class UtilityMod : MelonMod
         ResetReplayHover();
         BindPreviewCard(null);
         inspectionCard = null;
+        ReleaseEnemyInspection();
         nativeCardRect = null;
         numberLabels.Clear();
         numberIndex = 0;
@@ -2670,7 +2687,7 @@ public sealed partial class UtilityMod : MelonMod
         feedback.Clear();
         sourceVfx = null;
         leaderboardPanel = null;
-        openingAttributes.Clear(); damageHistory.Clear(); relicHistory=null; hasRelicDamage=false; hasRelicSupport=false; statMode=0;
+        openingAttributes.Clear(); damageHistory.Clear(); relicHistory=null; statMode=0;
         abilityEvents.Clear(); combatantEvents.Clear();
         effectTracks.Clear(); abilityTracks.Clear(); keywordEvents.Clear(); keywordCaptureFailed=false;
         sampleTimes.Clear();

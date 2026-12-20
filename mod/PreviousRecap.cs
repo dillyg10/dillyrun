@@ -151,8 +151,7 @@ public sealed partial class UtilityMod
             Stretch(dim.rectTransform);
             dim.color = new Color(0,0,0,.72f);
             var charts = new UtilityMod {
-                statsCaptureFailed = statsCaptureFailed, relicHistory = relicHistory,
-                hasRelicDamage = hasRelicDamage, hasRelicSupport = hasRelicSupport
+                statsCaptureFailed = statsCaptureFailed, relicHistory = relicHistory
             };
             foreach (var hero in damageHistory) charts.damageHistory.Add(hero.Key,hero.Value);
             charts.sampleTimes.AddRange(sampleTimes);

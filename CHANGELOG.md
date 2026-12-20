@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.4.0
+
+### New features
+
+- **Playground** lets you build a party and reserve, choose upgrades, equip items, and add relics. Pick a fight by act and floor or build your own enemy formation. Adjust stats and counters, then use **Proceed** after a fight to try another variation.
+- **Match History** shows your finished runs, including runs from **before you installed DillyRun** if Guildrun still has the local logs. DillyRun records new runs directly, including B-rank specializations. Expand a run to see each fight, both teams, fallen heroes, equipment, relics, and Rush, Stall, and shard counts.
+- **Search** combines terms like `Ming, Red Rift, Tempered`. Advanced Search lets you filter by result, difficulty, hero, item, relic, specialization, or class upgrade. Turn on **Search fights** to find builds you changed before the end of a run.
+- **Play** opens a copy of a past fight in the Playground. Try a change, then choose **Leave** to return to your place in Match History. You can browse history during a run, but **the Playground and Play buttons are unavailable while a run is active**.
+- **Post-combat Replay** now lets you click an enemy on the field to inspect its stats during playback.
+
+### Bug fixes
+
+- **Advanced Stats** now credits backup heroes for damage, healing, and shielding that could be missing from the charts and recap. Contributing backups keep their portraits when you switch tabs, even when they have no data on the selected chart.
+- **Fight warnings** no longer point to a hero because the previous occupant of that party slot had a positioning requirement. The checks use the current hero’s abilities and upgrades.
+- **Rush Active and Stall Active** counts on upgrade choices stay visible when you hover, hold Shift, or return from checking the shop. Switching between descriptions no longer drops or repeats the counts.
+
+### Known issue
+
+Repeating the same fight in the Playground can produce small differences in crits, targeting, and other combat events. For older runs with a **?** specialization, Play starts with the first listed choice. You can change it before fighting.
+
 ## v1.3.0
 
 ### New features

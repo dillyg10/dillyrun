@@ -2,3 +2,5 @@
 /outputs/
 /mod/obj/
 /mod/bin/
+/tests/bin/
+/tests/obj/

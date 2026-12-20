@@ -75,15 +75,10 @@ public sealed partial class UtilityMod
 
     private bool CollectCriticalDefenses(HeroId id, HeroData hero, Vector2Int cell, BottomHeroView slot)
     {
-        var modifiers = hero.AppliedRankModifiers;
-        if (modifiers is null) return CollectKnownCriticalDefenses(id, cell, slot);
-        for (int rank = 0; rank <= MaxFormationRankKey; rank++)
+        if (hero.AppliedRankModifiers is null) return CollectKnownCriticalDefenses(id, cell, slot);
+        placementCriticalIcons.Remove(id);
+        foreach (var entry in PlacementModifiers(hero))
         {
-            if (!modifiers.ContainsKey(rank)) continue;
-            var reference = modifiers[rank];
-            if (reference is null) continue;
-            var entry = Il2CppEmber.Balancing.BalancingExtensions.ToEntry(reference).TryCast<RankModifierEntry>();
-            if (entry is null) continue;
             var title = (entry.Title ?? "").Replace(" ", "").Replace("_", "");
             if (!title.Contains("CriticalDefenses", StringComparison.OrdinalIgnoreCase))
             {
@@ -128,18 +123,32 @@ public sealed partial class UtilityMod
 
     private static readonly Vector2Int[] FrontRowDirections = { Vector2Int.up, Vector2Int.down };
 
-    private static RankModifierEntry AppliedModifierForIcon(HeroData hero, Sprite icon)
+    private static IEnumerable<RankModifierEntry> PlacementModifiers(HeroData hero)
     {
-        if (!icon || hero.AppliedRankModifiers is not { } modifiers) return null;
+        if (hero.AppliedRankModifiers is not { } modifiers) yield break;
         for (int rank = 0; rank <= MaxFormationRankKey; rank++)
         {
             if (!modifiers.ContainsKey(rank)) continue;
             var reference = modifiers[rank];
             if (reference is null) continue;
-            var entry = Il2CppEmber.Balancing.BalancingExtensions.ToEntry(reference).TryCast<RankModifierEntry>();
-            if (entry is not null && entry.Icon == icon) return entry;
+            var entry = Il2CppEmber.Balancing.BalancingExtensions.ToEntry(reference)?.TryCast<RankModifierEntry>();
+            if (entry is not null) yield return entry;
         }
-        return null;
+    }
+
+    // HUD slots are pooled. Even a visible icon can retain the previous occupant's
+    // tooltip, so use the current loadout for rules and the HUD only to aim arrows.
+    private static IEnumerable<(PassiveAbilityEntry Passive, RankModifierEntry Modifier)> PlacementAbilities(HeroData hero)
+    {
+        if (hero._passiveAbilities is { } passives)
+            for (int i = 0; i < passives.Count; i++)
+            {
+                var reference = passives[i];
+                if (reference is null) continue;
+                var entry = Il2CppEmber.Balancing.BalancingExtensions.ToEntry(reference)?.TryCast<PassiveAbilityEntry>();
+                if (entry is not null) yield return (entry, null);
+            }
+        foreach (var entry in PlacementModifiers(hero)) yield return (null, entry);
     }
 
     private readonly Dictionary<(int Board, HeroId Hero), Vector2Int> placedCells = new();
@@ -415,7 +424,6 @@ public sealed partial class UtilityMod
             {
                 if (!slot.isActiveAndEnabled || slot.IsEmpty || slot.IsReserveSlot) continue;
                 int key = slot.GetInstanceID();
-                if (partyBindings.TryGetValue(key, out var binding) && binding.Slot == slot) continue;
                 // A placement screen can reuse an occupied HUD slot without calling SetHero.
                 // IL2CPP can throw while wrapping an unset nullable during the UI transition.
                 try
@@ -524,11 +532,14 @@ public sealed partial class UtilityMod
             hasCriticalDefensesWarning = false;
             formationAbilityIcons.Clear();
             abilityPortraits.Clear();
+            var abilityReasons = new List<string>();
             if (warnAbilities.Value)
             {
                 foreach (var hero in heroes)
                 {
-                    hasCriticalDefensesWarning |= CollectCriticalDefenses(hero.Id, hero.Holder, hero.Cell, hero.Slot);
+                    if (hero.Holder.AppliedRankModifiers is null)
+                        hasCriticalDefensesWarning |= CollectKnownCriticalDefenses(hero.Id, hero.Cell, hero.Slot);
+                    else placementCriticalIcons.Remove(hero.Id);
                     int adjacent = 0;
                     bool allyBehind = false;
                     bool allyInFront = false;
@@ -539,13 +550,8 @@ public sealed partial class UtilityMod
                         allyBehind |= HexGridUtils.IsCellBehind(other.Cell,hero.Cell);
                         allyInFront |= HexGridUtils.IsCellInFront(other.Cell,hero.Cell);
                     }
-                    foreach (var ability in hero.Slot._abilitiesView._abilities)
+                    foreach (var (passive, modifier) in PlacementAbilities(hero.Holder))
                     {
-                        if (!ability || !ability.gameObject.activeSelf) continue;
-                        var source = ability._abilityTooltipSource;
-                        var passive = source?._passiveAbilityEntry?.TryCast<PassiveAbilityEntry>();
-                        var modifier = source?._rankModifierEntry?.TryCast<RankModifierEntry>() ??
-                            AppliedModifierForIcon(hero.Holder, ability._abilityIcon?.sprite);
                         bool isLover = passive?.Title?.Contains("Lover", StringComparison.OrdinalIgnoreCase) == true;
                         bool needsBehind = false;
                         bool needsInFront = false;
@@ -597,7 +603,7 @@ public sealed partial class UtilityMod
                         if (fromShadows) failedRow |= !InPlacementEdgeRows(hero.Cell, 1);
                         if (criticalDefenses)
                         {
-                            placementCriticalIcons[hero.Id] = ability._abilityIcon.sprite;
+                            placementCriticalIcons[hero.Id] = modifier.Icon;
                             failedRow |= CriticalDefensesFails(hero.Id, hero.Cell);
                             hasCriticalDefensesWarning |= failedRow;
                         }
@@ -611,7 +617,8 @@ public sealed partial class UtilityMod
                         }
                         if (failedRow || (needsInFront && !allyInFront) || (needsBehind && !allyBehind) || (needsOneNeighbor && adjacent != 1))
                         {
-                            AddAbilityWarning(hero.Slot,ability._abilityIcon?.sprite);
+                            abilityReasons.Add($"{hero.Id}: {modifier?.Title ?? passive?.Title} at {hero.Cell}");
+                            AddAbilityWarning(hero.Slot, passive?.Icon ?? modifier?.Icon);
                         }
                     }
                 }
@@ -647,6 +654,7 @@ public sealed partial class UtilityMod
             if (formationHash == null || !System.Linq.Enumerable.SequenceEqual(previousTargets, formationTargets))
                 BuildFormationPulses();
             var summary = $"party={heroes.Count}, field={fieldHeroes.Count}, known={placementCriticalIcons.Count}, critical warning={hasCriticalDefensesWarning}, ability targets={formationAbilityIcons.Count}";
+            if (abilityReasons.Count > 0) summary += $", rules={string.Join(", ", abilityReasons)}";
             if (summary != lastCriticalSummary)
             {
                 LoggerInstance.Msg($"Formation warning state: {summary}");
