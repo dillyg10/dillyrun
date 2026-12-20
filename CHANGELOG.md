@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.4.1
+
+### New features
+
+- **Playground challenges** let you try all six challenges in Act 1 and Act 2. Open **Change Fight**, choose a challenge, then click a formation to apply it.
+- **Trials** now use the tier you select in **Change Fight**. The game shows the objective below the button, including for Rematch.
+- **Match History** marks challenges with a gold diamond and trials with a blue one. Hover to see the details, or enable **Search fights** to find them by name. **Play** restores the recorded effect when available.
+
+### Bug fixes
+
+- Fixed missing **Scaling Attack** and **Scaling Speed** warnings. Both check for exactly one adjacent ally.
+- Fixed an issue where the **Scaling Attack** arrow could point to a health bar and **Critical Defenses** could lose its arrow when the party bar refreshed.
+- **Emergency Rewind** stays quiet when you field just one hero, even with heroes in reserve.
+- **Change Fight** no longer covers the challenge banner. Removed the duplicate Rematch control.
+
+### Replay notes
+
+Older logs sometimes omit the trial objective. In that case the Playground uses the default for that tier. Repeated Playground fights can still vary slightly in crits and targeting.
+
 ## v1.4.0
 
 ### New features

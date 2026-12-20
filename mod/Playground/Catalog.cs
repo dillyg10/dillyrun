@@ -128,7 +128,7 @@ internal sealed partial class Catalog
             int floor=e.FloorNumber+1;
             int group=e.StageType==StageType.Endless ? 3 : e.StageType==StageType.EventFight ? 2 : floor<=6 ? 0 : 1;
             int tier=group==2 && e.DifficultyIndex>=90 ? e.DifficultyIndex-90 : e.DifficultyIndex;
-            string title=group==3 ? "Endless" : group==2 ? $"Challenge  ·  Floor {floor}" : $"Act {group+1}  ·  Floor {floor}";
+            string title=group==3 ? "Endless" : group==2 ? $"Trial  ·  Floor {floor}" : $"Act {group+1}  ·  Floor {floor}";
             if(group==2) units=e.GroupName=="DealDamageFight" ? "Demolition  ·  Turtle" :
                 Regex.Replace(e.GroupName??"","(?<=[a-z])(?=[A-Z])"," ")+"  ·  "+units;
             var option=new Option(Kind.Fight,e.Id.SequentialId,$"{title}  ·  {units}",

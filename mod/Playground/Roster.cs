@@ -44,6 +44,9 @@ internal sealed partial class Editor
         for(int i=0;i<setup.Relics.Count;i++)
             if(catalog.Relics.ContainsKey(setup.Relics[i])) RestoreOwnedRelic(setup.Relics[i],setup.History?.Relics.ElementAtOrDefault(i));
         var player=staging._playerService.Cast<PlayerService>();
+        // Rebuild the native one-fight effect once per sandbox, outside inventory.
+        if(setup.Rule!=0) player.ActivateLimitedRelic(RelicRef(setup.Rule),1);
+        if(Setup.SoloRule(setup.Rule)) registry.SetTeamSizeFromNetworkData(1);
         if(setup.History is {} history)
         {
             // Set the native values directly. Spending or restoring a rewind
@@ -59,7 +62,7 @@ internal sealed partial class Editor
         // Older layouts could have five fielded heroes without a size relic.
         // Preserve the extras in open reserve slots when the team limit drops.
         int fielded=setup.Heroes.Count(h=>h.Reserve<0);
-        if(setup.History!=null && fielded>PartySize) registry.SetTeamSizeFromNetworkData(fielded);
+        if(setup.History!=null && !Setup.SoloRule(setup.Rule) && fielded>PartySize) registry.SetTeamSizeFromNetworkData(fielded);
         setup.FitParty(PartySize,registry._dataReader.MaxHeroesInReserve.CurrentValue);
         foreach(var plan in setup.Heroes.OrderBy(h=>h.Reserve))
         {

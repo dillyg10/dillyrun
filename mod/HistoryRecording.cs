@@ -59,6 +59,7 @@ internal sealed partial class MatchArchive
     private Page RefreshRecordings(CancellationToken cancel)
     {
         LoadLegacy(cancel);
+        LoadEncounterIndex(cancel);
         cancel.ThrowIfCancellationRequested();
         var files=new DirectoryInfo(directory).GetFiles("*.json.gz")
             .Where(f=>Guid.TryParseExact(f.Name.Split('.')[0],"N",out _))
@@ -92,6 +93,7 @@ internal sealed partial class MatchArchive
             page.Runs.AddRange(source.Runs.GetRange(pos%PageSize,count));
             offset+=count;
         }
+        foreach (var run in page.Runs) ApplyEncounters(run,oldEncounters);
         return page;
     }
 

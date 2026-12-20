@@ -7,6 +7,7 @@ using Il2CppEmber.Balancing.Sheets.Characters.Heroes;
 using Il2CppEmber.Balancing.Sheets.Characters.Enemies;
 using Il2CppEmber.Balancing.Sheets.Characters.Specializations;
 using Il2CppEmber.Balancing.Sheets.Encounters.Stages;
+using Il2CppEmber.Balancing.Sheets.Events;
 using Il2CppInterop.Runtime.InteropTypes;
 using Il2CppEmber.Balancing.Sheets.Items;
 using Il2CppEmber.Balancing.Sheets.RankModifiers;
@@ -147,6 +148,10 @@ public sealed partial class UtilityMod
         {
             switch (kind)
             {
+                case "Trial":
+                    var trial=BalancingExtensions.ToEntry(new BalancingRef<IEventEntry>(
+                        new BalancingEntryId("Event",id)))?.TryCast<EventEntry>();
+                    return new Art(trial?.EventIcon,trial?.Title);
                 case "Hero":
                     var hero=ResolveHero(id);
                     if (hero==null) return default;

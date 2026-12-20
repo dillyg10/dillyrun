@@ -325,6 +325,7 @@ public sealed partial class UtilityMod
             bubble.GetComponent<Image>().raycastTarget=false;
             Border(bubble,Rule,1);
             tip=Text(bubble,"",10,0,260,42,18,Ivory,TextAlignmentOptions.Center);
+            tip.enableWordWrapping=true;
             bubble.gameObject.SetActive(false);
         }
 
@@ -523,8 +524,10 @@ public sealed partial class UtilityMod
             tip.text=hint;
             float w=Mathf.Clamp(tip.preferredWidth+32,140,700);
             tip.rectTransform.sizeDelta=new Vector2(w-20,42);
-            bubble.sizeDelta=new Vector2(w,42);
-            bubble.anchoredPosition=new Vector2(Mathf.Clamp(local.x+897,8,1752-w),Mathf.Min(-5,local.y-427));
+            float h=Mathf.Max(42,tip.preferredHeight+16);
+            tip.rectTransform.sizeDelta=new Vector2(w-20,h);
+            bubble.sizeDelta=new Vector2(w,h);
+            bubble.anchoredPosition=new Vector2(Mathf.Clamp(local.x+897,8,1752-w),Mathf.Clamp(local.y-427,h-958,-5));
             bubble.gameObject.SetActive(true);
         }
     }

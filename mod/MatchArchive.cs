@@ -50,6 +50,7 @@ internal sealed partial class MatchArchive
         public ulong Fingerprint;
         public int Rush = -1, Stall = -1, Shards = -1;
         public bool Boss, Trial;
+        public Encounter Encounter;
         public int StartingHealthPercent, BackupRushChecks;
         public Hero[] Party, Reserve;
         public int[] Relics;

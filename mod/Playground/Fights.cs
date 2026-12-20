@@ -13,13 +13,13 @@ namespace Dillyrun.Playground;
 
 internal sealed partial class Editor
 {
-    private static readonly string[] Sections={"Act 1","Act 2","Challenge","Endless"};
+    private static readonly string[] Sections={"Act 1","Act 2","Trials","Endless"};
     private const int PerPage=6;
     private const int MenuWidth=1200, MenuHeight=956;
     private bool fightPicker;
     private TMP_InputField endlessInput;
     private RectTransform filters, flyout;
-    private int section, floor, tier, page;
+    private int section, floor, tier, page, challenge;
     private List<Option> fights;
     private readonly List<(RectTransform Card,Image Line,bool Selected)> cards=new();
 
@@ -30,6 +30,7 @@ internal sealed partial class Editor
         section=current.Group;
         floor=section==2?0:current.Floor;
         tier=current.Tier;
+        challenge=MatchArchive.IsChallenge(setup.Rule) ? setup.Rule : 0;
         CaptureArena();
         fightPicker=true;
         popup=Box(root,"Choose an encounter",0,0,root.rect.width,root.rect.height);
@@ -65,26 +66,33 @@ internal sealed partial class Editor
             fights=fights.OrderBy(o=>o.Floor).ThenBy(o=>o.Id).ToList();
         page=locate ? Math.Max(0,fights.FindIndex(o=>o.Id==setup.Stage))/PerPage : 0;
 
-        void Dropdown(float x,string text,int[] keys,Func<int,string> title,int current,Action<int> set)
+        void Dropdown(float x,string text,int[] keys,Func<int,string> title,int current,Action<int> set,bool effects=false)
         {
             var button=ButtonAt(filters,text,x,0,260,43,()=>{
                 Remove(flyout);
                 flyout=Box(panel,"Options",0,0,MenuWidth,MenuHeight);
                 Fill(flyout,Color.clear);
                 Click(flyout,()=>{Remove(flyout);flyout=null;});
-                var list=Box(flyout,"Choices",24+x,125,260,keys.Length*43+8);
+                int width=effects ? 575 : 260, height=effects ? 62 : 43;
+                var list=Box(flyout,"Choices",24+x,125,width,keys.Length*height+8);
                 Fill(list,Ink,true);
                 Frame(list,Gold);
                 for(int i=0;i<keys.Length;i++)
                 {
                     int k=keys[i];
-                    ButtonAt(list,title(k),4,4+i*43,252,42,()=>{set(k);RefreshFights();},k==current);
+                    var row=ButtonAt(list,effects && k!=0 ? "" : title(k),4,4+i*height,width-8,height-1,
+                        ()=>{set(k);RefreshFights();},k==current);
+                    if(effects && k!=0)
+                    {
+                        Label(row,title(k),14,3,width-36,25,18,Gold);
+                        Label(row,MatchArchive.RuleText(k),14,28,width-36,28,16,Ivory);
+                    }
                 }
             });
             Label(button,"v",222,0,28,43,17,Gold,true);
         }
         Dropdown(0,Sections[section],Enumerable.Range(0,Sections.Length).Where(i=>catalog.Fights.Any(o=>o.Group==i)).ToArray(),
-            n=>Sections[n],section,n=>{if(section!=n) floor=-1; section=n;});
+            n=>Sections[n],section,n=>{if(section!=n){floor=-1;challenge=0;} section=n;});
         if(section!=3)
             Dropdown(274,FloorLabel(floor,section),floors,n=>FloorLabel(n,section),floor,n=>floor=n);
         else
@@ -92,7 +100,13 @@ internal sealed partial class Editor
             Label(filters,"Endless floor",282,0,132,43,18,Ivory);
             endlessInput=Input(filters,413,0,121,43,setup.EndlessFloor.ToString(),"1",true);
         }
-        if(section==2)
+        if(section<2)
+        {
+            Dropdown(548,challenge==0 ? "No challenge" : "Challenge · "+MatchArchive.ChallengeName(challenge),
+                Enumerable.Range(Setup.FirstChallenge(section),6).Prepend(0).ToArray(),
+                n=>n==0 ? "No challenge" : MatchArchive.ChallengeName(n),challenge,n=>challenge=n,true);
+        }
+        else if(section==2)
         {
             Dropdown(548,$"Tier {tier}",tiers,n=>$"Tier {n}",tier,n=>tier=n);
         }
@@ -111,7 +125,8 @@ internal sealed partial class Editor
         {
             int j=i-first;
             var option=fights[i];
-            bool selected=option.Id==setup.Stage;
+            int rule=Setup.FightRule(option.Id,option.Group,option.Tier,challenge);
+            bool selected=option.Id==setup.Stage && setup.Rule==rule;
             var card=Box(grid,"Encounter "+option.Id,(j%2)*583,(j/2)*250,569,237);
             Fill(card,selected ? Jade:Well);
             Frame(card,selected ? Gold:Rule);
@@ -136,7 +151,7 @@ internal sealed partial class Editor
                 }
                 ClosePopup();
                 if(selected && number==setup.EndlessFloor && setup.Enemies==null) return;
-                deferred=()=>SelectFight(option,number);
+                deferred=()=>SelectFight(option,number,rule);
             });
         }
         int pages=(fights.Count+PerPage-1)/PerPage;
@@ -145,15 +160,21 @@ internal sealed partial class Editor
         if(pages>1) Label(grid,$"Page {page+1}   /   {pages}",92,751,968,46,17,Ivory,true);
     }
 
-    private void SelectFight(Option next,int number)
+    private void SelectFight(Option next,int number,int rule)
     {
-        int previous=setup.Stage,previousFloor=setup.EndlessFloor;
+        if(Setup.SoloRule(rule) && registry.Data.Heroes.Count>1+registry._dataReader.MaxHeroesInReserve.CurrentValue)
+        {
+            Notice("This trial allows one active hero. Make room in reserve first.");
+            return;
+        }
+        int previous=setup.Stage,previousFloor=setup.EndlessFloor,previousRule=setup.Rule;
         var enemies=setup.Enemies;
-        setup.Enemies=null;
+        if(previous!=next.Id || previousRule==rule) setup.Enemies=null;
         setup.Stage=next.Id;
+        setup.Rule=rule;
         setup.EndlessFloor=number;
         try { SaveLayout(); }
-        catch { setup.Stage=previous; setup.EndlessFloor=previousFloor; setup.Enemies=enemies; throw; }
+        catch { setup.Stage=previous; setup.Rule=previousRule; setup.EndlessFloor=previousFloor; setup.Enemies=enemies; throw; }
         log($"Selected fight {previous} -> {next.Id}. Saved {setup.Heroes.Count} heroes.");
         Reload();
     }

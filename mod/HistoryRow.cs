@@ -121,6 +121,23 @@ public sealed partial class UtilityMod
                 label.fontSize=size*scale; label.color=ink; label.text=text;
             }
 
+            private void EncounterBadge(MatchArchive.Fight fight)
+            {
+                int rule=fight.Encounter?.Rule??0;
+                int group=MatchArchive.TrialGroup(fight.Stage);
+                bool trial=fight.Trial;
+                var icon=trial && group!=0 ? ui.Picture("Trial",1032+(group-5500)/3).Icon :
+                    rule!=0 ? ui.Picture("Relic",rule).Icon : null;
+                const float x=186,y=53;
+                var color=trial ? new Color(.55f,.83f,1f) : Gold;
+                Draw(x,y,29,29,null,color,45);
+                Draw(x,y,26,26,null,Black,45);
+                if (icon) Draw(x,y,26,26,icon,Color.white);
+                else if (trial) Draw(x,y,23,23,SummaryIcon(0),color);
+                else Caption("!",x,y,24,24,22,color);
+                AddHint(x,y,42,MatchArchive.EncounterHint(fight));
+            }
+
             private void AddHint(float x,float y,float side,string hint,Art art=default,int slot=-1)
             {
                 if (art.Entry!=null || !string.IsNullOrWhiteSpace(hint)) hints.Add(new HistoryHit {
@@ -332,7 +349,11 @@ public sealed partial class UtilityMod
                     Hero(reserve ? f.Reserve[i-f.Party.Length] : f.Party[i],start+i*step+(reserve?10:0)*scale,reserve,detail);
                     scale=1;
                 }
-                if (detail) Opponents(f);
+                if (detail)
+                {
+                    Opponents(f);
+                    if (f.Trial || f.Encounter!=null) EncounterBadge(f);
+                }
                 // The HUD uses interleaved diamond rows. Keep every tracked relic visible.
                 int n=f.Relics.Length;
                 int lines=n<=8 ? 1 : n<=16 ? 2 : 3;

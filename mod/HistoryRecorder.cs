@@ -9,6 +9,7 @@ using Il2CppEmber.Balancing.Sheets.Relics;
 using Il2CppEmber.Balancing.SimulationBridge;
 using Il2CppEmber.Scopes.Battle.BattleSimulation.Services;
 using Il2CppEmber.Scopes.GameRun.Challenge.Data;
+using Il2CppEmber.Scopes.GameRun.Player.Data.Relics;
 using Il2CppEmber.Scopes.GameRun.GameRegistry.Data.Characters;
 using Il2CppEmber.Scopes.GameRun.Persistence.Services;
 using Il2CppEmber.Scopes.GameRun.Player.Services;
@@ -88,6 +89,23 @@ public sealed partial class UtilityMod
         if (battle.Party.Length==0) return;
         battle.Stage=session.GetCurrentEncounter()?.TryCast<StageEntry>()?.Id.SequentialId ?? 0;
         battle.Trial=session.IsCurrentEncounterEventFight || battle.Stage/1000==50;
+        // The simulation config lists owned relics only. Capture temporary
+        // fight rules separately, including the exact objective of a trial.
+        try
+        {
+            var limited=service._playerReader.GetActiveLimitedRelics();
+            int count=limited?.Cast<Il2CppSystem.Collections.Generic.IReadOnlyCollection<IReadOnlyLimitedRelic>>().Count??0;
+            for (int i=0;i<count;i++)
+            {
+                int rule=limited[i].EntryRef.Id.SequentialId;
+                if (battle.Trial ? MatchArchive.IsTrialRule(rule) : MatchArchive.IsChallenge(rule))
+                {
+                    battle.Encounter=new MatchArchive.Encounter { Rule=rule };
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) { LoggerInstance.Warning("History encounter rule: "+ex.Message); }
         battle.Number=MatchArchive.StageNumber(battle.Stage);
         if (battle.Number==0)
         {

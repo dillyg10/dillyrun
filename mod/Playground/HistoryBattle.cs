@@ -98,8 +98,12 @@ internal sealed class HistoryBattle
             Enemies=fight.Enemies,EnemyCells=fight.EnemyCells,Global=fight.Global,Quests=fight.Quests
         };
         history.ReadRewind(run,fight);
+        int group=MatchArchive.TrialGroup(fight.Stage);
+        int rule=fight.Encounter?.Rule??0;
+        if (group!=0 && (rule<group || rule>=group+3)) rule=0;
+        if (group==0 && (fight.Trial || !MatchArchive.IsChallenge(rule))) rule=0;
         var setup=new Setup {
-            History=history,Stage=fight.Stage,Shards=fight.Balance,Relics=new(fight.Relics),
+            History=history,Stage=fight.Stage,Rule=rule,Shards=fight.Balance,Relics=new(fight.Relics),
             Counters=new[]{Math.Max(0,fight.Rush),Math.Max(0,fight.Stall),Math.Max(0,fight.Shards),
                 (int)(fight.Global?.GetValueOrDefault("globalRerolls")??0)}
         };

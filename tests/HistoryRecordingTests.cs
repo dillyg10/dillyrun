@@ -138,6 +138,76 @@ internal static class HistoryRecordingTests
         Check(!Play(4).History.RewindActive,"a matching seed from another hero cannot restore a rewind");
     }
 
+    private static void TestEncounters()
+    {
+        var owner=Guid.NewGuid();
+        var run=new Run();
+        var log=new System.Text.StringBuilder();
+        void Add(int stage,string choice,int act=0,int members=1)
+        {
+            var f=Battle(2101,Outcome.Victory);
+            f.Seed=100+run.Fights.Count;
+            f.Stage=stage;
+            f.Trial=TrialGroup(stage)!=0;
+            f.Party[0].Entity=owner.ToString("N");
+            if (members==2) f.Party=new[]{ f.Party[0],Unit(12,1201) };
+            run.Fights.Add(f);
+            log.AppendLine(choice);
+            log.AppendLine("Initializing board for stage Stage_"+stage);
+            log.AppendLine("Starting battle with config: "+System.Text.Json.JsonSerializer.Serialize(new {
+                f.Seed, CurrentChunkIndex=act,HeroDtos=f.Party.Select(h=>new { EntityId=Guid.Parse(h.Entity) })
+            }));
+        }
+        const string path="[SetupSelectedCrossroadsPath:387] Selected crossroads path: [Challenge:]<bold> ";
+        const string trial="[SetActiveEvent:102] Set active event to: Trial: ";
+        Add(30304,path+"Heroes have [20% decreased basic stats]<basicstat>.");
+        Add(30305,"[AddActiveEvent:132] Setting event: Trial: Rematch");
+        Add(30901,path+"After [Stall (15),]<stall> enemies have 55% increased stats.",1);
+        Add(50205,trial+"Endurance\nScheduling 20 delayed shards on NextCombatVictory (1 fights).");
+        Add(50305,trial+"Demolition\nScheduling 30 delayed shards on NextCombatVictory (1 fights).");
+        Add(50107,trial+"Single Combat\nScheduling delayed relic Example on NextCombatVictory (1 fights).");
+        Add(50406,trial+"Rematch",1,2);
+        Add(50405,trial+"Rematch",1);
+        var index=new Dictionary<string,Encounter>();
+        ReadEncounters(new StringReader(log.ToString()),index,default);
+        ApplyEncounters(run,index);
+        var fights=run.Fights;
+        Check(fights[0].Encounter?.Rule==5004 && fights[0].Encounter.Description=="Heroes have 20% decreased basic stats." &&
+            fights[1].Encounter==null && fights[2].Encounter?.Rule==5012,"selected challenge applies only to its battle and act, never an offered event");
+        Setup Play(int n)=>HistoryBattle.Create(run,fights[n],h=>(h.ChoiceHint,false));
+        Check(Play(0).Rule==5004 && Play(1).Rule==0 && !fights[0].Relics.Contains(5004),"temporary rules stay out of inventory and ordinary replays");
+        Check(Play(3).Rule==5504 && Play(4).Rule==5508 && Play(5).Rule==5501 && Play(7).Rule==5509,
+            "four trial families map to their recorded objectives");
+        Check(Play(6).Rule==0 && Setup.FightRule(50406,2,3,Play(6).Rule)==5511,
+            "missing Rematch objective uses the stage tier when loaded");
+        Check(Setup.FightRule(50205,2,3,Play(3).Rule)==5504 && Setup.FightRule(50205,2,3,0)==5505,
+            "recorded Endurance objective survives retries and manual tier selection can replace it");
+        foreach(var (stage,group) in new[]{(50101,5500),(50201,5503),(50301,5506),(50401,5509)})
+            Check(Enumerable.Range(1,3).All(t=>Setup.FightRule(stage,2,t,0)==group+t-1 &&
+                Setup.FightRule(stage,2,t,5003)==group+t-1),TrialName(group)+" maps all three tiers independently of act challenges");
+        Check(Setup.SoloRule(5500) && Setup.SoloRule(5502) && Setup.SoloRule(5509) &&
+            !Setup.SoloRule(5510) && !Setup.SoloRule(5511),"only duel trials limit the party to one");
+        Check(Enumerable.Range(0,6).All(i=>Setup.FightRule(30304,0,3,5000+i)==5000+i &&
+            Setup.FightRule(30901,1,3,5011+i)==5011+i && ChallengeName(5000+i)==ChallengeName(5011+i) &&
+            RuleText(5000+i).Length>0 && RuleText(5011+i).Length>0),"all six challenges have both act variants and descriptions");
+        Check(Setup.FightRule(30304,0,3,5015)==0 && Setup.FightRule(30901,1,3,5004)==0 &&
+            Setup.FightRule(30304,0,3,0)==0 && Setup.FightRule(30304,0,3,5510)==0 &&
+            Setup.FightRule(50406,3,3,5510)==0,"changing acts, clearing a challenge and switching to Endless cannot leak a rule");
+        var layout=new Setup { Stage=30304, Rule=5004 };
+        var savedLayout=System.Text.Json.JsonSerializer.Serialize(layout);
+        Check(System.Text.Json.JsonSerializer.Deserialize<Setup>(savedLayout).Rule==5004 &&
+            layout.WithoutTeam(50).Rule==5004 && layout.Relics.Count==0,"chosen challenge survives a saved layout and clearing the team without adding a relic");
+        Check(EncounterHint(fights[0]).Contains("Decay") && EncounterHint(fights[0]).Contains("20%") &&
+            EncounterHint(fights[1])=="" && EncounterHint(fights[3]).Contains("Endurance · Survive 40s") &&
+            EncounterHint(fights[6])=="Trial  •  Rematch","badges describe the selected rule and never label a guess as a confirmed objective");
+        fights[6].Encounter=new Encounter { Rule=5511 };
+        fights[0].Encounter=null;
+        fights[0].Party[0].Entity=Guid.NewGuid().ToString("N");
+        ApplyEncounters(run,index);
+        Check(Play(6).Rule==5511 && fights[0].Encounter==null,
+            "native trial choices win and the same seed on another hero cannot import a challenge");
+    }
+
     // An optional copy of a v7 index exercises pagination across the legacy boundary.
     public static void Main(string[] args)
     {
@@ -146,6 +216,7 @@ internal static class HistoryRecordingTests
         Directory.CreateDirectory(logs);
         try
         {
+            TestEncounters();
             Check(CanRecord(false,false,false) && !CanRecord(false,true,false) &&
                 !CanRecord(false,false,true) && !CanRecord(true,false,false),"exclude replays and Playground");
             var cleared=ResolveRunOutcome(Outcome.Unknown,Outcome.Victory);
@@ -174,6 +245,7 @@ internal static class HistoryRecordingTests
             run.Rift=true;
             var rewind=Battle(2101,Outcome.Defeat);
             rewind.Seed=412;
+            rewind.Encounter=new Encounter { Rule=5013 };
             rewind.Balance=9;
             rewind.RewindActive=true;
             rewind.RewindShards=57;
@@ -211,6 +283,7 @@ internal static class HistoryRecordingTests
                 "direct record survives restart without log refresh");
             var saved=page.Runs.First();
             var first=saved.Fights[0];
+            Check(first.Encounter?.Rule==5013 && saved.Fights[1].Encounter==null,"new encounter rules persist through save and resume without leaking to later fights");
             Check(saved.Last.Rush==11 && saved.Last.Stall==3 && saved.Last.Shards==29 &&
                 saved.Fights[1].Rush==8 && saved.Fights[1].Shards==25,"end counters separate from battle start");
             Check(first.Party[0].ItemData[2]["bonus"]==180 && first.Party[0].ItemIds[0]=="one" &&
@@ -246,6 +319,9 @@ internal static class HistoryRecordingTests
             search.Catalog[earlier].Name="Earlier choice";
             var encounter=search.Catalog.Values.Single(e=>e.Encounter?.EncounterKey=="Enemy:42,1,42");
             encounter.Name="Test Hydra";
+            Check(search.Filter("Challenge, Pain",new(){earlier},false,true).SequenceEqual(filtered) &&
+                search.Filter("Challenge, Pain",new(){later},false,true).Length==0,
+                "challenge names and modifiers are searchable only on the matching fight");
             Check(!search.Catalog[earlier].InSummary && search.Catalog[later].InSummary &&
                 search.Filter("",new(){earlier},true).Length==0 && search.Filter("Earlier choice",new(),true).Length==0,
                 "fight-only choices excluded from default search and picker");

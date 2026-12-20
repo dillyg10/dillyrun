@@ -1,6 +1,7 @@
 using System;
 using Il2CppEmber.Scopes.Battle.UI;
 using Il2CppEmber.Scopes.GameRun.UI;
+using Il2CppEmber.Scopes.GameRun.UI.ChunkUI;
 using Il2CppEmber.Scopes.GameRun.UI.Navigation;
 using Il2CppEmber.Scopes.GameRun.Player.Services;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
@@ -41,6 +42,8 @@ internal sealed class ClearHold
 internal sealed partial class Editor
 {
     private RectTransform root, popup, delete, screen, fightControls;
+    private RectTransform challengePanel;
+    private Vector2 bannerOffset, bannerPosition;
     private TMP_FontAsset font;
     private readonly System.Collections.Generic.List<(TMP_InputField Field,RectTransform Caret)> carets=new();
     private TextMeshProUGUI notice;
@@ -257,6 +260,7 @@ internal sealed partial class Editor
         ClearEditHint();
         hidden=!hidden;
         screen.gameObject.SetActive(!hidden);
+        if(hidden) RestoreBanner();
         refreshAt=0;
     }
 
@@ -270,6 +274,7 @@ internal sealed partial class Editor
         var rewind=basicInfo && basicInfo._stabilizerImage ? Center(basicInfo._stabilizerImage.rectTransform) : new Vector2(w/2+340,30);
         var coin=basicInfo && basicInfo._currentGoldText ? Center(basicInfo._currentGoldText.rectTransform) : new Vector2(w/2-305,30);
         fightControls.anchoredPosition=new Vector2(clock.x-98,-clock.y-28);
+        PositionBanner();
         leaveButton.anchoredPosition=new Vector2(rewind.x+105,-Math.Max(5,rewind.y-19));
         clearButton.anchoredPosition=leaveButton.anchoredPosition+new Vector2(leaveButton.sizeDelta.x+10,0);
         shardButton.anchoredPosition=new Vector2(coin.x-62,-Math.Max(4,coin.y-22));
@@ -282,6 +287,42 @@ internal sealed partial class Editor
         }
         else hideButton.anchoredPosition=new Vector2(w-387,-h+60);
         PositionToolbar();
+    }
+
+    private void RestoreBanner()
+    {
+        if(challengePanel && challengePanel.anchoredPosition==bannerPosition)
+            challengePanel.anchoredPosition-=bannerOffset;
+        bannerOffset=Vector2.zero;
+        challengePanel=null;
+    }
+
+    private void PositionBanner()
+    {
+        if(hidden || setup.Rule==0) return;
+        if(!challengePanel)
+        {
+            var view=Object.FindObjectOfType<ChallengePanelView>();
+            if(!view) return;
+            challengePanel=view.GetComponent<RectTransform>();
+            bannerOffset=Vector2.zero;
+        }
+        if(!challengePanel || !challengePanel.gameObject.activeInHierarchy ||
+            challengePanel.parent.TryCast<RectTransform>() is not { } parent) return;
+        // Compare in screen pixels so different HUD and editor canvas scales
+        // still leave a gap. Never accumulate the offset across refreshes.
+        var camera=NativeCamera(challengePanel);
+        var top=RectTransformUtility.WorldToScreenPoint(camera,challengePanel.TransformPoint(
+            new Vector2(challengePanel.rect.center.x,challengePanel.rect.yMax)));
+        var bottom=RectTransformUtility.WorldToScreenPoint(null,fightControls.TransformPoint(
+            new Vector2(fightControls.rect.center.x,fightControls.rect.yMin-10)));
+        if(top.y<=bottom.y+.5f) return;
+        if(!RectTransformUtility.ScreenPointToLocalPointInRectangle(parent,top,camera,out var from) ||
+            !RectTransformUtility.ScreenPointToLocalPointInRectangle(parent,new Vector2(top.x,bottom.y),camera,out var to)) return;
+        if(challengePanel.anchoredPosition!=bannerPosition) bannerOffset=Vector2.zero;
+        bannerOffset+=to-from;
+        challengePanel.anchoredPosition+=to-from;
+        bannerPosition=challengePanel.anchoredPosition;
     }
 
     private void EditShards()
@@ -351,7 +392,7 @@ internal sealed partial class Editor
         Frame(delete,new Color(1,.54f,.42f));
         Label(delete,"DELETE",0,0,284,82,25,Ivory,true);
         delete.gameObject.SetActive(false);
-        notice=Label(screen,"",-430,112,860,46,18,Gold,true);
+        notice=Label(screen,"",-430,setup.Rule==0 ? 145 : 222,860,46,18,Gold,true);
         notice.rectTransform.anchorMin=notice.rectTransform.anchorMax=new Vector2(.5f,1);
     }
 
@@ -364,6 +405,7 @@ internal sealed partial class Editor
 
     private void ClearUI()
     {
+        RestoreBanner();
         CancelEnemyDrag();
         clearHold.Reset();
         ClosePopup();

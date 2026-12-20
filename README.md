@@ -28,7 +28,9 @@ Use the **+** under your relics to add one. You can also edit individual stats a
 
 ### Pick an opponent
 
-Open **Change Fight** to browse enemy formations by act and floor, try a challenge, or jump to an Endless floor. To make your own encounter, add enemies, drag them into position, and adjust their stats individually.
+Open **Change Fight** to browse formations by act and floor. In **Act 1** or **Act 2**, open **No challenge** to see the six challenges and their effects. Choose one, then click a formation to apply it. To remove it, select **No challenge** and click the formation again.
+
+Choose **Trials** and a tier to try Single Combat, Endurance, Demolition, or Rematch. The game shows the objective below **Change Fight**. You can also jump to an Endless floor or build your own encounter by adding enemies, dragging them into position, and adjusting their stats individually.
 
 ![Change Fight showing six enemy formation previews for Act 2, Floor 7](docs/images/playground-fights.png)
 
@@ -59,11 +61,15 @@ Each row shows the result, difficulty, duration, final party and reserve, equipm
 
 Click a run to see how your team changed from fight to fight. Each row shows the opponents, how long the battle lasted, the result, and the items and relics you had at the time. A gray portrait with a skull marks a fallen hero.
 
+Hover the gold diamond beside a challenge to read its modifier, or the blue diamond beside a trial to see which trial you played. With **Search fights** enabled, you can also search for names such as `Rapid Growth` or `Endurance`.
+
 ![Expanded run with both teams, fight durations, defeated heroes, and Play buttons](docs/images/match-history-fights.png)
 
 Choose **Play** to load a copy of that fight into the Playground. Try a different formation or upgrade, then **Leave** to return to the same spot in Match History. Your original record stays intact. If an old log leaves a specialization marked **?**, the Playground selects the first listed option. You can change it before fighting.
 
 You can browse history during a run, but **Play** stays disabled until the run ends. To watch a recorded fight as it happened, use [Replay on the results screen](#replay-and-show-recap).
+
+Playground replays use the recorded challenge or trial objective when available. If an older log only identifies the trial, the Playground uses the default objective for that fight’s tier. This can differ from the original objective.
 
 ## Improved post-combat
 

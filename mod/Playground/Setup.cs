@@ -47,6 +47,24 @@ internal sealed class Setup
     internal readonly List<RecordedEffect> BagEffects=new();
     public int EndlessFloor {get;set;}=1;
     public int Stage {get;set;}=30000;
+    public int Rule {get;set;}
+    internal static int FirstChallenge(int actIndex)=>actIndex==0 ? 5000 : 5011;
+    internal static bool SoloRule(int rule)=>rule is 5500 or 5501 or 5502 or 5509;
+
+    // An imported trial can have a recorded objective different from the
+    // default for its enemy tier. A fresh selection uses the tier instead.
+    internal static int FightRule(int stage,int section,int tier,int selected)
+    {
+        if(section is 0 or 1)
+        {
+            int first=FirstChallenge(section);
+            return selected>=first && selected<first+6 ? selected : 0;
+        }
+        int group=MatchArchive.TrialGroup(stage);
+        if(section!=2 || group==0) return 0;
+        if(selected>=group && selected<group+3) return selected;
+        return tier is >=1 and <=3 ? group+tier-1 : 0;
+    }
     [JsonIgnore] internal int EndlessIndex=>Math.Max(1,EndlessFloor)-1;
     public List<UnitPlan> Heroes {get;set;}=new();
     // null follows the original encounter. An empty list is a deliberately cleared board.
@@ -59,7 +77,7 @@ internal sealed class Setup
 
     internal Setup WithoutTeam(int shards)=>new()
     {
-        Stage=Stage, EndlessFloor=EndlessFloor, Shards=shards, Enemies=Enemies
+        Stage=Stage, Rule=Rule, EndlessFloor=EndlessFloor, Shards=shards, Enemies=Enemies
     };
 
     internal static (int Chunk,int Node) FloorPosition(int floor,int[] chunkSizes)

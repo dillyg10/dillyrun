@@ -99,7 +99,7 @@ internal sealed class HistorySearch
                 known.Add(encounter);
                 string location=f.Trial ? "Trial" : $"Fight {f.Number}";
                 string duration=f.Elapsed<=0 ? "" : time.TotalMinutes>=1 ? $"{(int)time.TotalMinutes}m {time.Seconds:00}s" : $"{time.TotalSeconds:0.#}s";
-                description=$"Act {f.Act} {location} Battle {index+1} {(f.Boss?"Boss":"")} {duration}";
+                description=$"Act {f.Act} {location} Battle {index+1} {(f.Boss?"Boss":"")} {duration} {MatchArchive.EncounterHint(f)}";
             }
             else
             {

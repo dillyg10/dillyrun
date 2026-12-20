@@ -234,6 +234,7 @@ internal sealed partial class Editor : IDisposable
         }
         if(setup.Stage!=stage.Id) setup.Enemies=null;
         setup.Stage=stage.Id;
+        setup.Rule=Setup.FightRule(stage.Id,stage.Group,stage.Tier,setup.Rule);
         setup.EndlessFloor=Math.Max(1,setup.EndlessFloor);
         registry=staging._gameRegistryService.Cast<GameRegistryService>();
         // Never discard unexpected contents or merge a sandbox into a saved run.
@@ -260,6 +261,8 @@ internal sealed partial class Editor : IDisposable
             new Il2CppSystem.Nullable<BattleFlowState>(BattleFlowState.Placement));
         SetProgress(stage,encounter);
         staging._runSessionService.Data.CurrentEncounter=encounter;
+        if(MatchArchive.IsTrialRule(setup.Rule))
+            staging._runSessionService.Data.EventFightEncounter=encounter.Cast<IStageEntry>();
         ConfigureEndless(stage.Group==3);
         log($"Opening sandbox stage {stage.Id}  {stage.Name}");
         Restore();
@@ -494,9 +497,9 @@ internal sealed partial class Editor : IDisposable
                 ApplyCounters();
                 // Recreate completed perks without paying out completed quests again.
                 CompleteQuests(restoring:true);
+                if(setup.Rule!=0 || setup.History!=null) flow._effectsService.RefreshConstantEffects();
                 if(setup.History!=null)
                 {
-                    flow._effectsService.RefreshConstantEffects();
                     var history=setup.History;
                     if(formationReady && (history.Fallbacks>0 || history.DefaultPlacement))
                     {
