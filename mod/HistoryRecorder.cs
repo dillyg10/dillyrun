@@ -12,7 +12,6 @@ using Il2CppEmber.Scopes.GameRun.Challenge.Data;
 using Il2CppEmber.Scopes.GameRun.Player.Data.Relics;
 using Il2CppEmber.Scopes.GameRun.GameRegistry.Data.Characters;
 using Il2CppEmber.Scopes.GameRun.Persistence.Services;
-using Il2CppEmber.Scopes.GameRun.Player.Services;
 using Il2CppEmber.Scopes.GameRun.RunSession.Data;
 using Il2CppEmber.Scopes.GameRun.RunSession.Services;
 using Il2CppEmber.Simulation.Core.Config;
@@ -39,6 +38,8 @@ public sealed partial class UtilityMod
     private Fight recordingFight;
     private IntPtr recordingService;
     private Outcome pendingOutcome;
+    private bool pendingRiftFailure;
+    private string abandonedHistoryId;
     private bool recordingLastBoss;
 
     private void InstallHistoryRecorder()
@@ -51,9 +52,9 @@ public sealed partial class UtilityMod
             Patch(typeof(BattleSimulationService),"OnBattleFinished",nameof(HistoryBattleFinished));
             Patch(typeof(RunSessionService),"SetRunState",nameof(HistoryRunState));
             Patch(typeof(GameRunPersistenceService),"OnPlayerDefeated",nameof(HistoryDefeat));
-            Patch(typeof(PlayerService),"OnChallengeRunFinished",nameof(HistoryChallengeEnd));
             HarmonyInstance.Patch(HarmonyLib.AccessTools.DeclaredMethod(typeof(RunSessionService),"AbandonRunAsync"),
                 prefix:Hook(nameof(HistoryAbandoned)));
+            Patch(typeof(RunSessionService),"OnChallengeStateChanged",nameof(HistoryChallengeState));
             LoggerInstance.Msg("Campaign match recording enabled.");
         }
         catch (Exception ex) { LoggerInstance.Warning($"Match recorder setup failed: {ex}"); }
@@ -83,27 +84,46 @@ public sealed partial class UtilityMod
             recordedRun=historyArchive.Resume(id,session.RunSeed.CurrentValue,
                 DateTime.Now.AddSeconds(-PlayedSeconds(save)));
             pendingOutcome=Outcome.Unknown;
+            pendingRiftFailure=false;
         }
         if (recordedRun==null) return;
         var battle=CaptureLineup(service,config);
         if (battle.Party.Length==0) return;
+        try
+        {
+            // Use the same enumeration as the party panel, independent of where
+            // the player dragged the heroes before pressing Fight.
+            var ids=service._gameRegistryDataReader.GetAllHeroIds().GetEnumerator();
+            var iterator=ids.Cast<Il2CppSystem.Collections.IEnumerator>();
+            var roster=new List<string>();
+            while (iterator.MoveNext()) roster.Add(HistoryId(ids.Current.Guid));
+            battle.PartyOrder=battle.OrderFromRoster(roster);
+        }
+        catch (Exception ex) { LoggerInstance.Warning("History roster order: "+ex.Message); }
         battle.Stage=session.GetCurrentEncounter()?.TryCast<StageEntry>()?.Id.SequentialId ?? 0;
         battle.Trial=session.IsCurrentEncounterEventFight || battle.Stage/1000==50;
+        try
+        {
+            var reader=service._playerReader;
+            battle.ActBossEffect=reader.HasActiveActBossRelic()
+                ? reader.GetActiveActBossRelics()[0].EntryRef.Id.SequentialId : 0;
+        }
+        catch (Exception ex) { LoggerInstance.Warning("History act boss effect: "+ex.Message); }
         // The simulation config lists owned relics only. Capture temporary
         // fight rules separately, including the exact objective of a trial.
         try
         {
             var limited=service._playerReader.GetActiveLimitedRelics();
             int count=limited?.Cast<Il2CppSystem.Collections.Generic.IReadOnlyCollection<IReadOnlyLimitedRelic>>().Count??0;
+            var events=new List<int>();
             for (int i=0;i<count;i++)
             {
                 int rule=limited[i].EntryRef.Id.SequentialId;
                 if (battle.Trial ? MatchArchive.IsTrialRule(rule) : MatchArchive.IsChallenge(rule))
-                {
-                    battle.Encounter=new MatchArchive.Encounter { Rule=rule };
-                    break;
-                }
+                    battle.Encounter??=new MatchArchive.Encounter { Rule=rule };
+                else if (MatchArchive.IsCombatEventEffect(rule)) events.Add(rule);
             }
+            if (events.Count!=0) battle.CombatEventEffects=events.ToArray();
         }
         catch (Exception ex) { LoggerInstance.Warning("History encounter rule: "+ex.Message); }
         battle.Number=MatchArchive.StageNumber(battle.Stage);
@@ -112,7 +132,7 @@ public sealed partial class UtilityMod
             var prior=recordedRun.Fights.LastOrDefault(f=>f.Act==battle.Act && !f.Trial);
             battle.Number=prior==null ? 1 : prior.Number+(prior.Result==Outcome.Defeat || battle.Trial ? 0 : 1);
         }
-        recordedRun.Rift=service._challengeReader.IsChallengeRun || battle.Relics.Contains(MatchArchive.RedRift);
+        recordedRun.Rift|=service._challengeReader.IsChallengeRun || battle.Relics.Contains(MatchArchive.RedRift);
         recordedRun.Difficulty=recordedRun.Rift ? MatchArchive.RedRift : save._difficultyReader.SelectedDifficultyIndex.CurrentValue;
         recordingLastBoss=!battle.Trial && battle.Boss && session.IsLastChunk && session.IsLastAct;
         recordingService=service.Pointer;
@@ -234,6 +254,7 @@ public sealed partial class UtilityMod
             return list.ToArray();
         }
         var enemies=new List<int>();
+        var enemyEntities=new List<string>();
         var cells=new List<int>();
         string enemyPrefix=null;
         if (config.EnemyDtos!=null)
@@ -242,14 +263,15 @@ public sealed partial class UtilityMod
                 {
                     var registered=registry.TryGetEnemyData(unit.EntityId,out var enemy);
                     var entry=registered ? enemy.EnemyRef.Id : unit.CharacterRef.Id;
-                    if (registered && enemy.TryCast<EnemyData>() is {} data)
-                    {
-                        var pos=data.CellPosition;
-                        cells.Add(pos.x);
-                        cells.Add(pos.y);
-                    }
+                    // EnemyData.CellPosition is a stub returning (0,0). Use the
+                    // simulation position of this specific enemy, including duplicates.
+                    var pos=unit.Position;
+                    var cell=Playground.HistoryBattle.BoardCell(pos.X.AsDouble,pos.Z.AsDouble,config.CellSize.AsDouble);
+                    cells.Add(cell.X);
+                    cells.Add(cell.Y);
                     enemyPrefix??=entry.Prefix;
                     enemies.Add(entry.SequentialId);
+                    enemyEntities.Add(HistoryId(unit.EntityId.Guid));
                 }
         var relics=config.ActiveRelics;
         int n=relics?.Length??0;
@@ -258,6 +280,7 @@ public sealed partial class UtilityMod
             RewindActive=service._playerReader.IsStabilizerActive.CurrentValue,
             RewindShards=service._playerReader.AccumulatedShards.CurrentValue,
             Balance=config.CurrentPlayerShards,EnemyCells=cells.Count==2*enemies.Count ? cells.ToArray() : null,
+            EnemyEntities=enemyEntities.ToArray(),
             Party=Team(config.HeroDtos),Reserve=Team(config.ReserveHeroDtos),Enemies=enemies.ToArray(),EnemyPrefix=enemyPrefix,
             Relics=new int[n],RelicIds=new string[n],RelicData=new Dictionary<string,decimal>[n],
             Global=ReadValues(config.GlobalPermanentCustomData)??new()
@@ -358,13 +381,16 @@ public sealed partial class UtilityMod
         // can lead straight to another fight in the same run.
         var state=session.VictoryState.CurrentValue;
         var signal=Outcome.Unknown;
-        if (state==RunVictoryState.Victory ||
-            (run.Rift && service._challengeReader.RunState.CurrentValue==ChallengeState.Complete))
+        if (state==RunVictoryState.Victory)
             signal=Outcome.Victory;
         else if (state==RunVictoryState.Defeat || service._playerReader.IsPlayerDefeated)
             signal=Outcome.Defeat;
-        run.Result=MatchArchive.ResolveRunOutcome(pendingOutcome,signal,
-            wonFinalBoss:recordingLastBoss && fight.Result==Outcome.Victory);
+        run.Result=run.Rift
+            ? MatchArchive.RiftOutcome(fight,
+                failed:pendingRiftFailure || service._challengeReader.RunState.CurrentValue==ChallengeState.Failed,
+                ended:pendingOutcome!=Outcome.Unknown || signal!=Outcome.Unknown)
+            : MatchArchive.ResolveRunOutcome(pendingOutcome,signal,
+                wonFinalBoss:recordingLastBoss && fight.Result==Outcome.Victory);
         PersistRecordedRun();
     }
 
@@ -423,14 +449,45 @@ public sealed partial class UtilityMod
         }
     }
 
-    private void RecordTerminal(RunSessionDataReader session,Outcome result)
+    private void RecordTerminal(GameRunPersistenceService save,Outcome result,bool failedRift=false)
     {
-        if (result==Outcome.Unknown || !RecordingMatches(session)) return;
+        if (result==Outcome.Unknown || !MayRecord) return;
+        var session=save._runSessionReader;
+        if (session==null) return;
+        if (failedRift)
+        {
+            if (session.IsDebugSession || session.HasDebugReplayJson || session.IsEndlessMode) return;
+            var key=HistoryId(session.RunId);
+            if (key==abandonedHistoryId) return;
+            if (recordedRun?.RecordingId!=key)
+            {
+                // A resumed run can miss a shop requirement before another
+                // battle has given BeginRecordedFight a chance to load it.
+                var checkpoint=historyArchive.Resume(Guid.Parse(key),session.RunSeed.CurrentValue,DateTime.Now);
+                if (checkpoint?.Rift!=true || checkpoint.Fights.Count==0) return;
+                recordedRun=checkpoint;
+                recordingFight=null;
+                pendingOutcome=Outcome.Unknown;
+            }
+            if (!recordedRun.Rift) return;
+            // A death-limit failure may be published after the boss report.
+            if (recordedRun.Result==Outcome.Victory)
+            {
+                recordedRun.Result=Outcome.Defeat;
+                PersistRecordedRun();
+                return;
+            }
+        }
+        if (!RecordingMatches(session)) return;
+        if (recordedRun.Rift)
+            pendingRiftFailure|=failedRift || save._challengeReader.RunState.CurrentValue==ChallengeState.Failed;
         pendingOutcome=MatchArchive.ResolveRunOutcome(pendingOutcome,result);
         // The game can publish the campaign result inside OnBattleFinished,
         // before our postfix has copied the last battle's permanent changes.
         if (recordingFight!=null || recordedRun.Fights.Count==0) return;
-        recordedRun.Result=pendingOutcome;
+        recordedRun.Result=recordedRun.Rift
+            ? MatchArchive.RiftOutcome(recordedRun.Fights[^1],pendingRiftFailure,ended:true)
+            : pendingOutcome;
         PersistRecordedRun();
     }
 
@@ -439,7 +496,7 @@ public sealed partial class UtilityMod
         try
         {
             if (instance==null || !instance.MayRecord || __0==RunVictoryState.Unresolved) return;
-            instance.RecordTerminal(__instance._gameRunPersistenceService._runSessionReader,
+            instance.RecordTerminal(__instance._gameRunPersistenceService,
                 __0==RunVictoryState.Victory ? Outcome.Victory : Outcome.Defeat);
         }
         catch (Exception ex) { instance?.LoggerInstance.Warning($"History run outcome: {ex}"); }
@@ -447,7 +504,7 @@ public sealed partial class UtilityMod
 
     private static void HistoryDefeat(GameRunPersistenceService __instance)
     {
-        try { instance?.RecordTerminal(__instance._runSessionReader,Outcome.Defeat); }
+        try { instance?.RecordTerminal(__instance,Outcome.Defeat); }
         catch (Exception ex) { instance?.LoggerInstance.Warning($"History defeat: {ex}"); }
     }
 
@@ -457,17 +514,27 @@ public sealed partial class UtilityMod
         if (m==null || !m.MayRecord) return;
         try
         {
-            if (!m.RecordingMatches(__instance._gameRunPersistenceService._runSessionReader)) return;
+            var session=__instance._gameRunPersistenceService._runSessionReader;
+            if (session==null) return;
+            m.abandonedHistoryId=HistoryId(session.RunId);
+            if (!m.RecordingMatches(session)) return;
             m.recordingFight=null;
             m.recordedRun=null;
             m.pendingOutcome=Outcome.Unknown;
+            m.pendingRiftFailure=false;
         }
         catch (Exception ex) { m.LoggerInstance.Warning($"History abandon: {ex}"); }
     }
 
-    private static void HistoryChallengeEnd(PlayerService __instance)
+    private static void HistoryChallengeState(RunSessionService __instance,ChallengeState __0)
     {
-        try { instance?.RecordTerminal(__instance._runSessionReader,Outcome.Victory); }
+        // The native challenge state also changes between battles, including
+        // when leaving without a fragment or claiming a reward that had to be skipped.
+        try
+        {
+            if (__0==ChallengeState.Failed)
+                instance?.RecordTerminal(__instance._gameRunPersistenceService,Outcome.Defeat,failedRift:true);
+        }
         catch (Exception ex) { instance?.LoggerInstance.Warning($"History challenge result: {ex}"); }
     }
 }

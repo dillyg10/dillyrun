@@ -40,11 +40,13 @@ Choose **Trials** and a tier to try Single Combat, Endurance, Demolition, or Rem
 
 Click **Fight**, review the results, then choose **Proceed** to return to the board. Change one thing and try again. Press **H** to hide or show the editor controls. **Leave** saves your standalone layout for next time. Playground can also open layouts saved by the standalone Integrated Sandbox.
 
-**Known issue** — Repeating the same setup can produce small differences in combat, including which attacks crit and which enemies get targeted.
+In a fight you build from scratch, targeting and critical hits can vary between attempts. To retry a fight with its original setup, open it from [Match History](#revisit-a-fight).
 
 ## Match History
 
 Open **Match History** from the main menu or the Escape menu. **Runs from before you installed DillyRun are included** if Guildrun’s local log archives still contain them. DillyRun imports those logs on first use and records new runs directly, including your B-rank choices. History is saved locally in `UserData/DillyRun/MatchHistory` under the game folder.
+
+In **Red Rift**, you can win a fight and still lose the run by failing a requirement. Match History shows both results separately. It also corrects older entries automatically when the saved data confirms a loss.
 
 ![Match History with final party and reserve lineups, upgrades, items, relics, and run counters](docs/images/match-history.png)
 
@@ -69,7 +71,9 @@ Choose **Play** to load a copy of that fight into the Playground. Try a differen
 
 You can browse history during a run, but **Play** stays disabled until the run ends. To watch a recorded fight as it happened, use [Replay on the results screen](#replay-and-show-recap).
 
-Playground replays use the recorded challenge or trial objective when available. If an older log only identifies the trial, the Playground uses the default objective for that fight’s tier. This can differ from the original objective.
+When available, **Play** restores the original combat seed, party order, individual heroes and enemies, their positions, the act boss effect and its starting stacks, and temporary effects from event choices. This helps keep targeting and critical hits consistent when you retry a fight.
+
+Playground replays use the recorded challenge or trial objective when available. If an older log only identifies the trial, the Playground uses the default objective for that fight’s tier. Missing details can change how the fight plays out.
 
 ## Improved post-combat
 

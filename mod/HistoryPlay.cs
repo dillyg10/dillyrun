@@ -83,7 +83,9 @@ public sealed partial class UtilityMod
                 var setup=HistoryBattle.Create(run,fight,BattleChoice);
                 int selected=run.Fights.IndexOf(fight);
                 bool needsRewind=!fight.RewindActive.HasValue && selected>0;
-                if (!needsRewind && (run.RecordingId!=null || fight.Fingerprint==0))
+                if (!needsRewind && setup.History.ActBossEffect.HasValue &&
+                    !HistoryBattle.NeedsPartyOrder(fight) && !setup.History.NeedsEnemyIds &&
+                    (run.RecordingId!=null || fight.Fingerprint==0))
                 {
                     launch=Task.FromResult(setup);
                     return;

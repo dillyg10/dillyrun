@@ -75,6 +75,19 @@ internal sealed class Setup
     public int Shards {get;set;}=-1;
     public int[] Counters {get;set;}=new int[4];
 
+    internal IEnumerable<(int Id,RecordedEffect Recorded,bool Grant)> RelicsToRestore(IEnumerable<int> initial)
+    {
+        // Guildrun can grant difficulty relics before we load the layout.
+        // Match each starting copy once, keeping the saved order and per-copy data.
+        var unclaimed=new List<int>(initial);
+        for(int i=0;i<Relics.Count;i++)
+        {
+            int id=Relics[i];
+            var recorded=History!=null && i<History.Relics.Count ? History.Relics[i] : null;
+            yield return (id,recorded,!unclaimed.Remove(id));
+        }
+    }
+
     internal Setup WithoutTeam(int shards)=>new()
     {
         Stage=Stage, Rule=Rule, EndlessFloor=EndlessFloor, Shards=shards, Enemies=Enemies

@@ -9,7 +9,7 @@ using System.Threading;
 namespace Dillyrun.Playground;
 
 // These values follow the particular item or relic, even when two copies
-// share a balancing ID. No native objects or live campaign IDs are transferred.
+// share a balancing ID. No live campaign objects are transferred.
 internal sealed class RecordedEffect
 {
     internal Dictionary<string,decimal> Data;
@@ -20,7 +20,83 @@ internal sealed class RecordedEffect
 internal sealed class HistoryBattle
 {
     internal int Stage,Seed,Difficulty;
+    internal int? ActBossEffect { get; private set; }
     internal int[] Enemies,EnemyCells;
+    private readonly Dictionary<(int X,int Y),(int Type,Guid Entity)> enemyInstances=new();
+    private readonly HashSet<Guid> heroInstances=new();
+    internal bool NeedsEnemyIds=>enemyInstances.Count==0;
+    internal bool HasHero(Guid id)=>heroInstances.Contains(id);
+    internal bool HasEnemy(int x,int y,Guid id)=>enemyInstances.TryGetValue((x,y),out var saved) && saved.Entity==id;
+
+    // The simulation can use entity IDs to break targeting ties. IDs belong
+    // to individual units, even when several copies have the same stats.
+    private void ReadCombatants(MatchArchive.Fight fight)
+    {
+        foreach(var hero in fight.Party.Concat(fight.Reserve))
+            if(Guid.TryParse(hero.Entity,out var id) && id!=Guid.Empty) heroInstances.Add(id);
+        if(Enemies==null || EnemyCells?.Length!=Enemies.Length*2 ||
+            fight.EnemyEntities?.Length!=Enemies.Length) return;
+        var used=new HashSet<Guid>(heroInstances);
+        for(int i=0;i<Enemies.Length;i++)
+        {
+            if(!Guid.TryParse(fight.EnemyEntities[i],out var id) || id==Guid.Empty || !used.Add(id) ||
+                !enemyInstances.TryAdd((EnemyCells[i*2],EnemyCells[i*2+1]),(Enemies[i],id)))
+            {
+                enemyInstances.Clear();
+                return;
+            }
+        }
+    }
+
+    // BoardService logs placements in stage order. Match by tile, since
+    // the simulation can enumerate the same monsters in a different order.
+    private static bool ReadEnemyPlacement(string line,out (int X,int Y,Guid Entity) placement)
+    {
+        placement=default;
+        const string marker="Placed enemy ";
+        int at=line.IndexOf(marker,StringComparison.Ordinal);
+        if(at<0) return false;
+        var text=line.AsSpan(at+marker.Length).TrimEnd();
+        const string separator=" at (";
+        int end=text.IndexOf(separator,StringComparison.Ordinal);
+        if(end<0 || text[^1]!=')' || !Guid.TryParseExact(text[..end],"D",out var id)) return false;
+        var tile=text[(end+separator.Length)..^1];
+        int comma=tile.IndexOf(',');
+        if(comma<=0 || !int.TryParse(tile[..comma],out int x) || !int.TryParse(tile[(comma+1)..],out int y)) return false;
+        placement=(x,y,id);
+        return true;
+    }
+
+    private void ReadEnemyLog(List<(int X,int Y,Guid Entity)> placed)
+    {
+        if(placed==null || (Enemies is {Length:>0} && placed.Count!=Enemies.Length)) return;
+        var used=new HashSet<Guid>(heroInstances);
+        foreach(var (x,y,id) in placed)
+            if(id==Guid.Empty || !used.Add(id) || !enemyInstances.TryAdd((x,y),(0,id)))
+            {
+                enemyInstances.Clear();
+                return;
+            }
+    }
+
+    internal Guid[] EnemyIdsFor(int stage,List<EnemyPlan> formation)
+    {
+        if(stage!=Stage || NeedsEnemyIds || formation==null || formation.Count!=enemyInstances.Count) return null;
+        if(Enemies is {Length:>0} && !Enemies.OrderBy(i=>i).SequenceEqual(formation.Select(p=>p.Id).OrderBy(i=>i)))
+            return null;
+        var ids=new Guid[formation.Count];
+        for(int i=0;i<formation.Count;i++)
+        {
+            var unit=formation[i];
+            if(!enemyInstances.TryGetValue((unit.X,unit.Y),out var saved) ||
+                (saved.Type!=0 && saved.Type!=unit.Id)) return null;
+            ids[i]=saved.Entity;
+        }
+        return ids.Distinct().Count()==ids.Length ? ids : null;
+    }
+    private int[] eventEffects;
+    internal IEnumerable<int> CombatEventsFor(int stage) =>
+        stage==Stage ? eventEffects??Array.Empty<int>() : Array.Empty<int>();
     internal Dictionary<string,decimal> Global;
     // Aligned with Setup.Relics. Even two copies of one relic can have
     // different custom data and quest progress.
@@ -32,6 +108,45 @@ internal sealed class HistoryBattle
     internal int? RewindShards;
     private int rewindWins;
     private bool recharged;
+
+    // On SSS and Red Rift the boss affects every encounter leading up to
+    // its own stage. Guildrun's battle JSON omits this separate relic slot.
+    private static int BossEffectForStage(int stage) => stage switch
+    {
+        30601=>7000, 30602=>7001,                        // Demon, Hydra
+        301301=>7002, 301302=>7004, 301303=>7003,      // Fire, Poison, Frost
+        _=>0
+    };
+
+    private static int? ResolveBossEffect(MatchArchive.Run run,MatchArchive.Fight fight)
+    {
+        if(fight.ActBossEffect is 0 or (>=7000 and <=7004)) return fight.ActBossEffect;
+        if(!run.ActBossRelic && !run.Rift && run.Difficulty is not (MatchArchive.RedRift or MatchArchive.SSS))
+            return 0;
+        // The first act boss is not marked IsBossFloor in the battle JSON.
+        if(!fight.Trial && (fight.Boss || BossEffectForStage(fight.Stage)!=0)) return 0;
+        foreach(var other in run.Fights)
+        {
+            if(other.Act!=fight.Act || other.Trial) continue;
+            int effect=BossEffectForStage(other.Stage);
+            if(effect!=0) return effect;
+        }
+        // Ended before reaching this boss. Look for the activation in the log.
+        return null;
+    }
+
+    private static int? LoggedBossEffect(string line,int act)
+    {
+        const string marker="Act boss relic activated for stage (stage: Stage_";
+        int at=line.IndexOf(marker,StringComparison.Ordinal);
+        if(at<0) return null;
+        var text=line.AsSpan(at+marker.Length);
+        int comma=text.IndexOf(',');
+        if(comma<0 || !int.TryParse(text[..comma],out int stage)) return null;
+        int effect=BossEffectForStage(stage);
+        if(effect==0 || act!=(effect<=7001 ? 1 : 2)) return null;
+        return text[comma..].StartsWith($", relic: Relic_{effect})",StringComparison.Ordinal) ? effect : null;
+    }
 
     // Old battle configs omit the stabilizer. Count only completed fights
     // before the selected one, with explicit between-fight events taking priority.
@@ -95,8 +210,11 @@ internal sealed class HistoryBattle
     {
         var history=new HistoryBattle {
             Stage=fight.Stage,Seed=fight.Seed,Difficulty=run.Difficulty,
+            ActBossEffect=ResolveBossEffect(run,fight),
+            eventEffects=fight.CombatEventEffects?.Where(MatchArchive.IsCombatEventEffect).ToArray(),
             Enemies=fight.Enemies,EnemyCells=fight.EnemyCells,Global=fight.Global,Quests=fight.Quests
         };
+        history.ReadCombatants(fight);
         history.ReadRewind(run,fight);
         int group=MatchArchive.TrialGroup(fight.Stage);
         int rule=fight.Encounter?.Rule??0;
@@ -137,12 +255,26 @@ internal sealed class HistoryBattle
             setup.Heroes.Add(plan);
         }
         foreach (var hero in fight.Party) Add(hero,-1);
+        ApplyPartyOrder(setup,fight.PartyOrder);
         for (int i=0;i<fight.Reserve.Length;i++)
         {
             var h=fight.Reserve[i];
             Add(h,h.ReserveSlot>=0 ? h.ReserveSlot : i);
         }
         return setup;
+    }
+
+    internal static bool NeedsPartyOrder(MatchArchive.Fight fight) =>
+        fight.PartyOrder==null && fight.Party.Length>1 &&
+        fight.Party.All(h=>Guid.TryParse(h.Entity,out _));
+
+    private static void ApplyPartyOrder(Setup setup,int[] order)
+    {
+        if(order==null || order.Length!=setup.Heroes.Count(h=>h.Reserve<0) ||
+            order.Any(i=>i<0 || i>=order.Length) || order.Distinct().Count()!=order.Length) return;
+        // Move the entire plan, including its cell, equipment and per-copy quest data.
+        var party=order.Select(i=>setup.Heroes[i]).ToArray();
+        for(int i=0;i<party.Length;i++) setup.Heroes[i]=party[i];
     }
 
     // Early mod recordings have no log fingerprint. Require both the seed and
@@ -155,14 +287,17 @@ internal sealed class HistoryBattle
             json.Contains(id.ToString("D"),StringComparison.OrdinalIgnoreCase);
     }
 
-    // Recover rewind events while looking up an older snapshot. Never apply
-    // an event from after the selected battle or from an unrelated run.
+    // Recover context while looking up an older snapshot. Never apply an
+    // event from after the selected battle or from an unrelated run.
     internal static void RecoverLegacy(Setup setup,string logs,DateTime date,long duration,
         ulong fingerprint,CancellationToken cancel,MatchArchive.Run run=null,int selected=-1)
     {
-        bool recoverRewind=run!=null && selected>=0 && selected<run.Fights.Count &&
-            !run.Fights[selected].RewindActive.HasValue;
-        if ((!recoverRewind && fingerprint==0) || date==default || !Directory.Exists(logs)) return;
+        var target=run!=null && selected>=0 && selected<run.Fights.Count ? run.Fights[selected] : null;
+        bool recoverRewind=target!=null && !target.RewindActive.HasValue;
+        bool recoverOrder=target!=null && NeedsPartyOrder(target);
+        bool recoverEnemies=target!=null && setup.History.NeedsEnemyIds;
+        bool recoverBoss=target!=null && !setup.History.ActBossEffect.HasValue;
+        if ((!recoverRewind && !recoverOrder && !recoverBoss && !recoverEnemies && fingerprint==0) || date==default || !Directory.Exists(logs)) return;
         var end=date.AddTicks(Math.Max(0,duration)).Date;
         // Log rotation renames earlier sessions. Follow the first timestamp
         // so a recharge can be saved before quitting and replayed after resume.
@@ -196,9 +331,39 @@ internal sealed class HistoryBattle
                 using var stream=new FileStream(file,FileMode.Open,FileAccess.Read,
                     FileShare.ReadWrite|FileShare.Delete,65536,FileOptions.SequentialScan);
                 using var reader=new StreamReader(stream);
+                List<string> roster=null;
+                List<(int X,int Y,Guid Entity)> enemyTiles=null;
+                int? loggedBoss=null;
                 while (reader.ReadLine() is string line)
                 {
                     cancel.ThrowIfCancellationRequested();
+                    if(recoverBoss)
+                    {
+                        if(line.Contains("[OnRunStarted:") || line.Contains("[DeleteRunData:") ||
+                            line.Contains("Building GameRunScope...")) loggedBoss=null;
+                        else if(line.Contains("[OnActStarted:") && line.Contains("[DifficultyService.cs]"))
+                            loggedBoss=LoggedBossEffect(line,target.Act);
+                    }
+                    if((recoverOrder || recoverEnemies) && line.Contains("[BoardService.cs]",StringComparison.Ordinal))
+                    {
+                        // A placement block belongs only to the immediately following
+                        // battle. Don't let prior attempts or other runs supply IDs.
+                        const string added="Added new hero ";
+                        if(line.Contains("Initializing board for stage ",StringComparison.Ordinal))
+                        {
+                            roster=line.AsSpan().TrimEnd().EndsWith("Stage_"+target.Stage,StringComparison.Ordinal)
+                                ? new List<string>() : null;
+                            enemyTiles=roster!=null && recoverEnemies ? new() : null;
+                        }
+                        else if(roster!=null)
+                        {
+                            if(enemyTiles!=null && ReadEnemyPlacement(line,out var placement)) enemyTiles.Add(placement);
+                            int at=line.IndexOf(added,StringComparison.Ordinal);
+                            if(at>=0 && line.Length>=at+added.Length+36 &&
+                                Guid.TryParseExact(line.AsSpan(at+added.Length,36),"D",out var heroId))
+                                roster.Add(heroId.ToString("N"));
+                        }
+                    }
                     if(previousFight>=0)
                     {
                         if(line.Contains("[RestoreShardStabilizer:") && line.Contains("Restoring stabilizer."))
@@ -207,6 +372,10 @@ internal sealed class HistoryBattle
                             changes[previousFight]=false;
                     }
                     if (!line.Contains("Starting battle with config:",StringComparison.Ordinal)) continue;
+                    var placed=roster;
+                    roster=null;
+                    var enemies=enemyTiles;
+                    enemyTiles=null;
                     int start=line.IndexOf('{');
                     if (start<0) continue;
                     ulong hash=fingerprint!=0 ? MatchArchive.BattleFingerprint(line.AsSpan(start)) : 0;
@@ -219,9 +388,13 @@ internal sealed class HistoryBattle
                         previousFight=found;
                         if(found!=selected) continue;
                         setup.History.ReadRewind(run,run.Fights[selected],changes);
-                        // Direct recordings already have their original placement and balance.
-                        if(run.RecordingId!=null) return;
                     }
+                    else if(target!=null && !MatchesFight(line,hash,target)) continue;
+                    if(recoverBoss) setup.History.ActBossEffect=loggedBoss;
+                    if(recoverOrder && placed!=null) ApplyPartyOrder(setup,target.OrderFromRoster(placed));
+                    if(recoverEnemies) setup.History.ReadEnemyLog(enemies);
+                    // Direct recordings already have exact cells, health and balance.
+                    if(run?.RecordingId!=null) return;
                     if(fingerprint==0 || hash!=fingerprint) continue;
                     using var doc=JsonDocument.Parse(line.AsMemory(start));
                     var config=doc.RootElement;
@@ -244,14 +417,19 @@ internal sealed class HistoryBattle
                         var coords=position.ToString().Split(',');
                         if (coords.Length!=3 || !double.TryParse(coords[0],NumberStyles.Float,CultureInfo.InvariantCulture,out double x)
                             || !double.TryParse(coords[2],NumberStyles.Float,CultureInfo.InvariantCulture,out double z)) continue;
-                        int row=(int)Math.Round(z/(size*1.5));
-                        int col=(int)Math.Round(x/(size*Math.Sqrt(3))-.5*(row&1));
-                        hero.X=col; hero.Y=row;
+                        (hero.X,hero.Y)=BoardCell(x,z,size);
                     }
                     return;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
         }
+    }
+
+    internal static (int X,int Y) BoardCell(double x,double z,double size)
+    {
+        if(!(size>0)) return (-1,-1);
+        int row=(int)Math.Round(z/(size*1.5));
+        return ((int)Math.Round(x/(size*Math.Sqrt(3))-.5*(row&1)),row);
     }
 }

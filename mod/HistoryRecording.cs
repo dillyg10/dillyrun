@@ -14,16 +14,33 @@ internal sealed partial class MatchArchive
     internal static bool CanRecord(bool playground,bool startingReplay,bool playing) =>
         !playground && !startingReplay && !playing;
 
-    // Challenge completion and player teardown can arrive in either order
-    // while the last fight is being copied. A confirmed win takes precedence.
+    // The player teardown signal can follow a normal campaign victory.
     internal static Outcome ResolveRunOutcome(Outcome pending,Outcome signal,bool wonFinalBoss=false)
     {
         if (wonFinalBoss || pending==Outcome.Victory) return Outcome.Victory;
         return signal==Outcome.Unknown ? pending : signal;
     }
 
-    // Keep the old paged archive as an immutable tail. Never feed a new game
-    // session (including the Playground) back through the text importer.
+    // A Red Rift can end in the shop or immediately after a won battle.
+    // Only a won final boss with no failed requirement clears the run.
+    internal static Outcome RiftOutcome(Fight last,bool failed,bool ended)
+    {
+        if (failed) return Outcome.Defeat;
+        if (last is { Act:2,Boss:true,Trial:false,Result:Outcome.Victory }) return Outcome.Victory;
+        return ended ? Outcome.Defeat : Outcome.Unknown;
+    }
+
+    private static void CorrectRiftVictory(Run run)
+    {
+        // Older recorders interpreted "challenge finished" as a win even
+        // when the last battle was lost. Leave checkpoints and fight data alone.
+        if (run.Rift && run.Result==Outcome.Victory && run.Fights[^1].Result!=Outcome.Unknown)
+            run.Result=RiftOutcome(run.Fights[^1],failed:false,ended:true);
+    }
+
+    // The original cutover stays fixed across upgrades. Never import a new
+    // session (including the Playground) into the legacy archive.
+    private const string FrozenStamp="frozen-rift-endings-v1";
     private readonly MatchArchive legacy;
     private readonly long installedAt=DateTime.Now.Ticks;
     private volatile string[] completed;
@@ -37,23 +54,41 @@ internal sealed partial class MatchArchive
         var marker=Path.Combine(directory,"cutover.txt");
         if (!File.Exists(marker)) File.WriteAllText(marker,installedAt.ToString(CultureInfo.InvariantCulture));
         var cutoff=long.Parse(File.ReadAllText(marker),CultureInfo.InvariantCulture);
+        Page prior=null;
         if (File.Exists(legacy.PageFile))
         {
-            try { legacy.firstPage=legacy.ReadPage(0,out _); return; }
+            try
+            {
+                prior=legacy.ReadPage(0,out var stamp);
+                if (stamp==FrozenStamp) { legacy.firstPage=prior; return; }
+            }
             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or FormatException)
             { Errors++; }
         }
-        // First install without an index. Include only events from before the
-        // recorder was enabled, even when an interrupted import is retried.
         var runs=legacy.Load(cancel,cutoff);
+        legacy.parts.Clear();
+        if (prior!=null)
+        {
+            // Retain the actual frozen rows, including runs whose logs rotated
+            // away. Only fill gaps confirmed by the previously ignored end screen.
+            runs.RemoveAll(r=>!r.RecoveredRiftLoss);
+            var saved=new List<Run>(prior.Runs);
+            for (int i=1;i<prior.Count;i++)
+            {
+                cancel.ThrowIfCancellationRequested();
+                saved.AddRange(legacy.ReadPage(i,out _).Runs);
+            }
+            var existing=saved.Select(r=>(r.Seed,r.Date)).ToHashSet();
+            saved.AddRange(runs.Where(r=>existing.Add((r.Seed,r.Date))));
+            runs=saved.OrderByDescending(r=>r.Date).ToList();
+        }
         var heroIds=new HashSet<int>();
         foreach (var run in runs)
             foreach (var h in run.Last.Party.Concat(run.Last.Reserve)) heroIds.Add(h.Id);
         var ids=heroIds.ToArray();
-        legacy.WritePages(runs,"frozen",ids,cancel);
+        legacy.WritePages(runs,FrozenStamp,ids,cancel);
         legacy.firstPage=Slice(runs,0);
         legacy.firstPage.HeroIds=ids;
-        legacy.parts.Clear();
     }
 
     private Page RefreshRecordings(CancellationToken cancel)
@@ -104,6 +139,7 @@ internal sealed partial class MatchArchive
         var run=JsonSerializer.Deserialize<Run>(zip,Format);
         if (run?.Fights is not { Count:>0 } || !Guid.TryParseExact(run.RecordingId,"N",out _))
             throw new InvalidDataException($"Invalid recording {Path.GetFileName(path)}");
+        CorrectRiftVictory(run);
         return run;
     }
 
@@ -133,7 +169,9 @@ internal sealed partial class MatchArchive
         using (var file=File.Create(temp))
         using (var zip=new GZipStream(file,CompressionLevel.Fastest))
             JsonSerializer.Serialize(zip,run,Format);
+        bool corrected=final && File.Exists(path);
         File.Move(temp,path,true);
+        if (corrected) firstPage=null; // Same filename, different result.
         if (final) File.Delete(PendingFile);
     }
 }

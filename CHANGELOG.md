@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.4.2
+
+### Playground replays
+
+- **Fights opened from Match History now play out more consistently.** DillyRun restores the original party order, enemy positions, and individual hero and enemy IDs when available. This helps keep targeting and critical hits consistent across retries.
+- Fixed a bug that could apply **Red Rift twice** when loading a fight or clicking **Proceed**.
+- Replays now use the original act boss effect and its starting stacks, including Frost, Burn, and Poison. New recordings also keep temporary combat effects from event choices.
+- Fixed completed quests paying out shards, items, or heroes again when a fight loaded or reset.
+
+### Match History
+
+- Fixed **Red Rift losses** showing up as victories or disappearing from history. Missing a required Key Fragment, taking a reward you needed to skip, or exceeding the hero death limit now counts as a run loss. A fight you won still shows as a victory in the breakdown.
+- DillyRun automatically corrects older results when the saved fight data or local logs confirm the loss. No manual reimport is needed.
+
+### Replay limits
+
+Older logs can be missing details such as a specialization or boss effect. Those fights may still play out differently from the original run.
+
 ## v1.4.1
 
 ### New features

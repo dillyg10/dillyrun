@@ -51,11 +51,28 @@ internal sealed partial class MatchArchive
         public int Rush = -1, Stall = -1, Shards = -1;
         public bool Boss, Trial;
         public Encounter Encounter;
+        public int[] CombatEventEffects;
+        // Separate from owned and limited relics. Zero means explicitly inactive.
+        public int? ActBossEffect;
         public int StartingHealthPercent, BackupRushChecks;
         public Hero[] Party, Reserve;
+        // Indices into Party in campaign roster order. Battle DTOs are in tile order.
+        public int[] PartyOrder;
+        internal int[] OrderFromRoster(IEnumerable<string> roster)
+        {
+            var indices=new List<int>();
+            foreach (string entity in roster)
+            {
+                int i=Array.FindIndex(Party,h=>string.Equals(h.Entity,entity,StringComparison.OrdinalIgnoreCase));
+                if (i>=0 && !indices.Contains(i)) indices.Add(i);
+            }
+            return indices.Count==Party.Length ? indices.ToArray() : null;
+        }
         public int[] Relics;
         public int[] Enemies;
         public int[] EnemyCells;
+        // Same indices as Enemies and EnemyCells, not necessarily stage spawn order.
+        public string[] EnemyEntities;
         public int Balance=-1;
         // Missing in older histories. A spent rewind and a zero bank are both valid snapshots.
         public bool? RewindActive;
@@ -101,6 +118,7 @@ internal sealed partial class MatchArchive
         public int Seed;
         public Outcome Result;
         public bool Rift;
+        internal bool RecoveredRiftLoss;
         public int Difficulty=Unknown;
         public bool ActBossRelic;
         public Quest[] FinalQuests;
@@ -110,7 +128,7 @@ internal sealed partial class MatchArchive
 
     public enum Kind { Start, Session, Board, Battle, Death, Win, Loss, Cleared, Defeated, Deleted, HeroName,
         QuestStart, QuestItem, QuestProgress, QuestDone, HeroDiscard, ResetChoice, RankB, SlotAdded, KnownChoice,
-        BossModifier, NewProfile, CheckBackup, AttackGain }
+        BossModifier, NewProfile, CheckBackup, AttackGain, EndScreen }
     internal sealed class Entry
     {
         public Kind Type;
@@ -122,6 +140,7 @@ internal sealed partial class MatchArchive
     internal sealed class Part
     {
         public long First, Length, Written;
+        public bool TracksEndScreens;
         public int Invalid;
         public List<Entry> Entries = new();
     }
@@ -176,7 +195,7 @@ internal sealed partial class MatchArchive
                     cancel.ThrowIfCancellationRequested();
                     if (line.Contains("[LogBattle:") || line.Contains("[EndConditionSystem.cs]") ||
                         line.Contains("[OnChallengeRunFinished:") || line.Contains("[DecrementLife:") ||
-                        line.Contains("[DeleteRunData:") || line.Contains("[CompletePendingQuestEffects:") ||
+                        line.Contains("[DeleteRunData:") || line.Contains("[GetEndScreenData:") || line.Contains("[CompletePendingQuestEffects:") ||
                         line.Contains("[IncrementQuestEffectProgress:")) return true;
                 }
             }
@@ -242,6 +261,7 @@ internal sealed partial class MatchArchive
         var runs=JsonSerializer.Deserialize<List<Run>>(zip,Format);
         if (runs==null || runs.Count!=expected || runs.Any(r=>r==null || r.Difficulty==Unknown || r.Result==Outcome.Unknown || r.Fights?.Count is null or 0 ||
             r.Fights.Any(f=>f?.Party==null || f.Reserve==null || f.Relics==null))) throw new InvalidDataException();
+        foreach (var run in runs) CorrectRiftVictory(run);
         return new Page { Runs=runs, Index=index, Total=total, HeroIds=heroIds };
     }
 
@@ -383,11 +403,12 @@ internal sealed partial class MatchArchive
                 string line;
                 long first = 0;
                 while ((line = reader.ReadLine()) != null && (first = Timestamp(line)) == 0) { }
-                if (first == 0) continue;
+                if (first == 0 || first>=before) continue;
                 // NLog renames yesterday's and earlier sessions' files as it rotates them.
                 // The timestamp of the first record follows the contents across renames.
-                if (parts.TryGetValue(first, out var known) && known.Length == size && known.Written == modified) continue;
-                var part = new Part { First = first, Length = size, Written = modified };
+                if (parts.TryGetValue(first, out var known) && known.Length == size && known.Written == modified &&
+                    known.TracksEndScreens) continue;
+                var part = new Part { First = first, Length = size, Written = modified, TracksEndScreens=true };
                 int count = 0;
                 do
                 {
@@ -554,6 +575,7 @@ internal sealed partial class MatchArchive
         else if (method.SequenceEqual("DecrementLife") && line.Contains("has been defeated")) Add(Kind.Defeated);
         else if (method.SequenceEqual("OnChallengeRunFinished")) Add(Kind.Cleared);
         else if (method.SequenceEqual("DeleteRunData")) Add(Kind.Deleted);
+        else if (method.SequenceEqual("GetEndScreenData") && line.Contains("[EndScreenDataProvider.cs]")) Add(Kind.EndScreen);
     }
 
     private static int Id(JsonElement element)
@@ -711,6 +733,7 @@ internal sealed partial class MatchArchive
             questRun=null;
         }
         Run current = null;
+        Run deletedRift = null;
         bool actBossRelic=false;
         Part freshProfile=null;
         var firstSession=new HashSet<Run>();
@@ -734,6 +757,8 @@ internal sealed partial class MatchArchive
         {
             if (e.Type is Kind.Start or Kind.Session or Kind.Board or Kind.Battle or Kind.Deleted)
                 finished=null;
+            if (e.Type is Kind.Start or Kind.Session or Kind.Board or Kind.Battle)
+                deletedRift=null;
             switch (e.Type)
             {
                 case Kind.Start: End(); ResetQuests(); break;
@@ -853,7 +878,9 @@ internal sealed partial class MatchArchive
                     pending = null;
                     break;
                 case Kind.Cleared:
-                    if (current != null) current.Result = Outcome.Victory;
+                    // OnChallengeRunFinished fires on both final boss outcomes.
+                    if (current?.Fights.Count>0)
+                        current.Result=current.Rift ? RiftOutcome(current.Last,failed:false,ended:true) : Outcome.Victory;
                     End();
                     break;
                 case Kind.Defeated:
@@ -861,9 +888,28 @@ internal sealed partial class MatchArchive
                     End();
                     break;
                 case Kind.Deleted:
-                    if (current?.Fights.Count > 0 && current.Last.Boss && current.Last.Result==Outcome.Victory)
-                        current.Result=Outcome.Victory;
+                    if (current?.Fights.Count>0)
+                    {
+                        if (current.Rift && current.Last.Result!=Outcome.Unknown)
+                        {
+                            if (RiftOutcome(current.Last,failed:false,ended:false)==Outcome.Victory)
+                                current.Result=Outcome.Victory;
+                            else deletedRift=current;
+                        }
+                        else if (current.Last.Boss && current.Last.Result==Outcome.Victory)
+                            current.Result=Outcome.Victory;
+                    }
                     End();
+                    break;
+                case Kind.EndScreen:
+                    // Abandoning also deletes the save. A run results screen
+                    // confirms an actual ending even after a won fight or rewind.
+                    if (deletedRift!=null)
+                    {
+                        deletedRift.Result=Outcome.Defeat;
+                        deletedRift.RecoveredRiftLoss=true;
+                        deletedRift=null;
+                    }
                     break;
             }
         }

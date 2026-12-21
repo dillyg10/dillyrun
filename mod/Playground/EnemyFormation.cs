@@ -8,6 +8,7 @@ using Il2CppEmber.Balancing.Sheets.Encounters.Stages;
 using Il2CppEmber.Balancing.Sheets.Items;
 using Il2CppEmber.Scopes.GameRun.GameRegistry.Data.Characters;
 using Il2CppEmber.Scopes.GameRun.GameRegistry.Services;
+using Il2CppEmber.Scopes.Battle.Board.Services;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 
@@ -80,13 +81,64 @@ internal sealed partial class Editor
         return entries;
     }
 
+    // BoardService allocates an ID before calling CreateEnemy, then uses it
+    // again for tile occupancy. Supply the value there, never rename a unit
+    // after registration. Only this board's synchronous spawn loop can opt in.
+    [ThreadStatic] private static SpawnSequence spawning;
+    private sealed class SpawnSequence
+    {
+        internal IntPtr Factory;
+        internal Guid[] Ids;
+        internal int Next;
+        internal bool Pending;
+    }
+
+    private static void BeginEnemyIds(BoardService __instance,out SpawnSequence __state)
+    {
+        __state=spawning;
+        spawning=null;
+        var e=live;
+        if(e?.setup.History==null || e.editing || e.finishing || e.reloading ||
+            e.board?.Pointer!=__instance.Pointer || e.registry==null) return;
+        try
+        {
+            if(__instance._gameRegistryService.Pointer!=e.registry.Pointer || e.registry.Data.Enemies.Count!=0) return;
+            var ids=e.setup.History.EnemyIdsFor(e.setup.Stage,e.formation);
+            if(ids!=null) spawning=new SpawnSequence { Factory=__instance._guidFactory.Pointer,Ids=ids };
+        }
+        catch(Exception ex) { e.log("Using fresh sandbox enemy IDs. "+ex.Message); }
+    }
+
+    private static void EndEnemyIds(SpawnSequence __state)=>spawning=__state;
+
+    internal static bool TryEnemyId(IntPtr factory,ref Il2CppSystem.Guid result)
+    {
+        var s=spawning;
+        if(s==null || s.Factory!=factory || s.Pending || s.Next>=s.Ids.Length) return false;
+        result=new Il2CppSystem.Guid(s.Ids[s.Next].ToString("D"));
+        s.Pending=true;
+        return true;
+    }
+
     private static void EnemyCreated(GameRegistryService __instance,EnemyId __0)
     {
         var e=live;
         if(e?.formation==null || e.registry?.Pointer!=__instance.Pointer || e.editing || e.finishing || e.reloading) return;
         try
         {
-            if(__instance.Data.Enemies.TryGetValue(__0,out var enemy)) e.BindEnemy(enemy);
+            if(!__instance.Data.Enemies.TryGetValue(__0,out var enemy)) return;
+            e.BindEnemy(enemy);
+            if(spawning is {} s)
+            {
+                // Do not advance on other GUID requests (e.g. nested effects).
+                if(!s.Pending || enemy.EnemyRef.Id.SequentialId!=e.formation[s.Next].Id ||
+                    __0.Guid.ToString("N")!=s.Ids[s.Next].ToString("N"))
+                {
+                    spawning=null;
+                    e.log("Sandbox enemy creation order changed. Using native IDs for remaining enemies.");
+                }
+                else { s.Next++; s.Pending=false; }
+            }
         }
         catch(Exception ex){ e.log("Could not initialize sandbox enemy. "+ex); }
     }

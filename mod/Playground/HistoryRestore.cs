@@ -20,6 +20,22 @@ internal sealed partial class Editor
 
     private static FP RecordedValue(decimal value)=>FP.FromRaw((long)decimal.Round(value*65536m));
 
+    private string CheckActBossEffect(HistoryBattle replay)
+    {
+        if(replay.Stage!=setup.Stage) return "";
+        var active=flow._playerService.Cast<PlayerService>().Data.ActiveActBossRelics;
+        int expected=replay.ActBossEffect??0;
+        int actual=active.Count==0 ? 0 : active[0].EntryRef.Id.SequentialId;
+        const string key="act2ActBossStacks";
+        decimal stacks=registry.Data.GlobalPermanentCustomData.TryGetValue(key,out var value)
+            ? (decimal)value.AsDouble : 0;
+        log($"History stage {setup.Stage}, act boss effect expected {expected}, active {actual}, count {active.Count}, stacks {stacks}.");
+        if(actual!=expected || active.Count>1 ||
+            (expected>=7002 && replay.Global?.TryGetValue(key,out var recorded)==true && stacks!=recorded))
+            return "Act boss effect differs from the original fight. ";
+        return replay.ActBossEffect.HasValue ? "" : "Original act boss unknown. Boss effect omitted. ";
+    }
+
     private void PrepareImportedBattle(StageEntry stage)
     {
         var source=setup.History;
@@ -44,6 +60,11 @@ internal sealed partial class Editor
 
         var spawns=stage.EnemyPlacements;
         if(source.Enemies is not {Length:>0} ids || spawns==null || spawns.Length==0) return;
+        // Preserve native spawn order when the saved encounter is unchanged.
+        // Simulation DTOs can be sorted by tile instead of by spawn.
+        if(source.EnemyCells?.Length==ids.Length*2 && spawns.Length==ids.Length &&
+            spawns.All(s=>Enumerable.Range(0,ids.Length).Any(i=>ids[i]==s.EnemyRef.Id.SequentialId &&
+                source.EnemyCells[i*2]==s.Position.x && source.EnemyCells[i*2+1]==s.Position.y))) return;
         var plans=new List<EnemyPlan>();
         bool exact=source.EnemyCells?.Length==ids.Length*2;
         if(!exact && ids.Length!=spawns.Length) return;

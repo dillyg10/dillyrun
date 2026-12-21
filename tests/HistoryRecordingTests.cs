@@ -50,6 +50,11 @@ internal static class HistoryRecordingTests
         Check(hero.EquippedEffects[0].Quest==null && hero.EquippedEffects[2].Quest.Progress==3 &&
             hero.EquippedEffects[2].Data["bonus"]==180 && setup.History.Relics[1].Quest.Complete,
             "Play associates quests and bonuses with the correct copies");
+        var plan=setup.RelicsToRestore(new[]{900}).ToArray();
+        Check(!plan[0].Grant && plan[0].Recorded==setup.History.Relics[0] && plan[1].Grant &&
+            setup.RelicsToRestore(new[]{900}).Count(r=>r.Grant && r.Id==900)==0 &&
+            setup.RelicsToRestore(Array.Empty<int>()).All(r=>r.Grant),
+            "Play reuses Guildrun's Red Rift on every retry and grants it when absent");
         setup.Save(null);
         hero.Equipment[0]=0;
         hero.EquippedEffects[2].Data["bonus"]=0;
@@ -65,6 +70,10 @@ internal static class HistoryRecordingTests
         Check(old.Heroes[1].B==2103 && old.History.Fallbacks==1 && old.Heroes[0].S==421 &&
             old.History.Relics[0].Quest==null && old.History.Relics[1].Quest.Complete,
             "question mark selects first displayed choice, including non-numeric order, while keeping S and duplicate relics");
+        var copies=old.RelicsToRestore(new[]{50}).ToArray();
+        Check(!copies[0].Grant && copies[0].Recorded.Quest==null && copies[1].Grant &&
+            copies[1].Recorded.Quest.Complete && old.RelicsToRestore(new[]{50,50}).All(r=>!r.Grant),
+            "one starting copy covers only one saved relic and keeps each copy's quest state");
         var date=new DateTime(2026,12,15);
         var json=System.Text.Json.JsonSerializer.Serialize(new {
             CellSize="1.50",CurrentPlayerShards=18,HeroDtos=new[]{
@@ -85,6 +94,142 @@ internal static class HistoryRecordingTests
             imported.Stats[1]==19 && imported.Data.Count==3,"ambiguous trigger channels preserve the original bonuses");
         Check(HistoryBattle.ExtractCount(imported,new(){{"attack",4},{"casts",1}},gains)==3 &&
             imported.Stats[1]==7 && imported.Data.Single().Value==5,"editable triggers leave unrelated gains and avoid double-counting");
+    }
+
+    private static void TestPartyOrder(string logs)
+    {
+        var run=new Run { RecordingId=Guid.NewGuid().ToString("N"),Date=new DateTime(2026,12,18) };
+        var fight=Battle(701,Outcome.Victory);
+        fight.Party=new[]{Unit(18,1803),Unit(24,2402),Unit(20,2002)};
+        fight.Reserve=new[]{Unit(7,701)};
+        fight.Party[2].CellX=6;
+        fight.Party[2].Items[0]=612;
+        fight.Seed=17;
+        fight.RewindActive=true;
+        fight.Balance=3;
+        fight.Relics[1]=1022;
+        fight.Quests[1].Complete=false;
+        fight.Quests[1].Progress=13;
+        run.Fights.Add(fight);
+        Setup Play()=>HistoryBattle.Create(run,fight,h=>(h.ChoiceHint,false));
+        var roster=new[]{fight.Party[2],fight.Party[0],fight.Party[1]};
+        fight.PartyOrder=fight.OrderFromRoster(roster.Prepend(fight.Reserve[0]).Select(h=>h.Entity));
+        bool Correct(Setup s)=>s.Heroes.Select(h=>h.Id).SequenceEqual(new[]{20,18,24,7}) &&
+            s.Heroes[0].X==6 && s.Heroes[0].B==2002 && s.Heroes[0].Equipment[0]==612 &&
+            s.Heroes[3].Reserve==0 && s.Shards==3 &&
+            s.History.Relics[1].Quest is { Complete:false,Progress:13 };
+        Check(Correct(Play()) && !HistoryBattle.NeedsPartyOrder(fight) && fight.Party[0].Id==18,
+            "recorded roster order keeps each hero's equipment, cell, reserve and independent quest state");
+        Check(!Play().History.CombatEventsFor(fight.Stage).Any(),"missing event choices do not introduce Burn");
+        fight.CombatEventEffects=new[]{5103,5114,5109,5502};
+        var original=Play();
+        Check(original.History.CombatEventsFor(fight.Stage).SequenceEqual(new[]{5103,5109}) &&
+            !original.History.CombatEventsFor(fight.Stage+1).Any() && original.Relics.SequenceEqual(fight.Relics),
+            "combat events stay on their own fight without granting event rewards or duplicating trials");
+        fight.PartyOrder=new[]{1,1,0};
+        Check(Play().Heroes[0].Id==18,"invalid order cannot duplicate a hero");
+        fight.PartyOrder=null;
+        string board="[BoardService.cs] [InitializeBoard:109] Initializing board for stage Stage_"+fight.Stage;
+        string Placed(Hero h)=>"[BoardService.cs] [PlaceHeroOnPosition:177] Added new hero "+
+            Guid.Parse(h.Entity)+" to position (0, 0)";
+        string Config(int seed)=>"Starting battle with config: "+System.Text.Json.JsonSerializer.Serialize(new {
+            Seed=seed,HeroDtos=fight.Party.Select(h=>new {EntityId=Guid.Parse(h.Entity)}),CurrentPlayerShards=999
+        });
+        Setup Recover(params string[] lines)
+        {
+            File.WriteAllLines(Path.Combine(logs,"2026-12-18-game.log"),lines);
+            var setup=Play();
+            HistoryBattle.RecoverLegacy(setup,logs,run.Date,0,0,CancellationToken.None,run,0);
+            return setup;
+        }
+        Check(Correct(Recover(board,Placed(roster[0]),Placed(roster[1]),Placed(roster[2]),Config(17))),
+            "old direct recordings recover campaign order without overriding captured values");
+        Check(Recover(board,Placed(roster[0]),Placed(roster[1]),Placed(roster[2]),Config(18),
+                board,Placed(roster[0]),Placed(roster[1]),Config(17)).Heroes[0].Id==18,
+            "partial placements and a different fight cannot supply the roster");
+        Check(HistoryBattle.BoardCell(5.20,9,1.50)==(2,4) && HistoryBattle.BoardCell(16.89,15.75,1.50)==(6,7),
+            "enemy simulation coordinates restore even and odd hex rows");
+
+        var spawns=new List<EnemyPlan> {
+            new(){Id=42,X=4,Y=7},new(){Id=42,X=2,Y=7},new(){Id=1,X=3,Y=4}
+        };
+        var ids=spawns.Select(_=>Guid.NewGuid()).ToArray();
+        string Enemy(int i)=>$"[BoardService.cs] [InitializeBoard:138] Placed enemy {ids[i]} at ({spawns[i].X}, {spawns[i].Y}) ";
+        fight.PartyOrder=new[]{2,0,1};
+        Check(Recover(board,Enemy(0),Enemy(1),Enemy(2),Config(17)).History.EnemyIdsFor(fight.Stage,spawns)
+                ?.SequenceEqual(ids)==true,
+            "old recordings recover the individual enemy IDs even when party order is known");
+        Check(Recover(board,Enemy(0),Enemy(1),Enemy(2),Config(18),board,Enemy(0),Config(17))
+                .History.EnemyIdsFor(fight.Stage,spawns)==null,
+            "an incomplete board cannot borrow enemy IDs from a different fight");
+        Check(Recover(board,Enemy(0),Enemy(0),Enemy(2),Config(17)).History.NeedsEnemyIds,
+            "repeated placements do not reuse an enemy ID");
+        fight.EnemyCells=new[]{2,7,3,4,4,7};
+        fight.EnemyEntities=new[]{ids[1].ToString("N"),ids[2].ToString("N"),ids[0].ToString("N")};
+        var direct=Play().History;
+        Check(!direct.NeedsEnemyIds && direct.EnemyIdsFor(fight.Stage,spawns).SequenceEqual(ids),
+            "new recordings match enemy IDs by tile across different spawn and simulation orders");
+        Check(direct.EnemyIdsFor(fight.Stage+1,spawns)==null,"changing encounters releases original enemy identities");
+        (spawns[1].Id,spawns[2].Id)=(spawns[2].Id,spawns[1].Id);
+        Check(direct.EnemyIdsFor(fight.Stage,spawns)==null,"a changed enemy type cannot inherit the old occupant's identity");
+        fight.EnemyEntities[0]=fight.Party[0].Entity;
+        Check(Play().History.NeedsEnemyIds,"a corrupt enemy ID cannot collide with a hero");
+    }
+
+    private static void TestActBossEffects(string logs)
+    {
+        var run=new Run { RecordingId=Guid.NewGuid().ToString("N"),Date=new DateTime(2026,12,19),Difficulty=RedRift };
+        var first=Battle(701,Outcome.Victory);
+        first.Stage=30101;
+        first.Act=1;
+        var firstBoss=Battle(701,Outcome.Victory);
+        firstBoss.Stage=30601;
+        firstBoss.Act=1;
+        var fifth=Battle(701,Outcome.Victory);
+        fifth.Seed=842943141;
+        fifth.Stage=301104;
+        fifth.RewindActive=true;
+        fifth.Global["act2ActBossStacks"]=23;
+        var boss=Battle(701,Outcome.Victory);
+        boss.Boss=true;
+        run.Fights.AddRange(new[]{first,firstBoss,fifth,boss});
+        HistoryBattle Open(Fight f)=>HistoryBattle.Create(run,f,h=>(h.ChoiceHint,false)).History;
+        Check(Open(first).ActBossEffect==7000 && Open(fifth).ActBossEffect==7003 &&
+            Open(fifth).Global["act2ActBossStacks"]==23,
+            "Red Rift replay uses the correct act and restores 23 Frost on Act 2 Fight 5");
+        Check(Open(firstBoss).ActBossEffect==0 && Open(boss).ActBossEffect==0,
+            "neither boss inherits its own pre-boss modifier");
+        run.Difficulty=SSS;
+        firstBoss.Stage=30602;
+        boss.Stage=301301;
+        Check(Open(first).ActBossEffect==7001 && Open(fifth).ActBossEffect==7002,
+            "SSS maps Hydra and Fire Dragon separately");
+        boss.Stage=301302;
+        Check(Open(fifth).ActBossEffect==7004,"Poison Dragon is not the third stage variant");
+        run.Difficulty=SS;
+        Check(Open(fifth).ActBossEffect==0,"shared SS stage IDs do not enable SSS effects");
+        run.Difficulty=RedRift;
+        fifth.ActBossEffect=7003;
+        Check(Open(fifth).ActBossEffect==7003,"explicit native effect beats stage inference");
+        fifth.ActBossEffect=0;
+        Check(Open(fifth).ActBossEffect==0,"explicitly empty native slot overrides inference");
+        fifth.ActBossEffect=null;
+        run.Fights.Remove(boss);
+        const string frost="[DifficultyService.cs] [OnActStarted:111] Act boss relic activated for stage (stage: Stage_301303, relic: Relic_7003).";
+        string battle="Starting battle with config: "+System.Text.Json.JsonSerializer.Serialize(new {
+            fifth.Seed,HeroDtos=new[]{new {EntityId=Guid.Parse(fifth.Party[0].Entity)}}
+        });
+        int? Recover(params string[] lines)
+        {
+            File.WriteAllLines(Path.Combine(logs,"2026-12-19-game.log"),lines);
+            var s=HistoryBattle.Create(run,fifth,h=>(h.ChoiceHint,false));
+            HistoryBattle.RecoverLegacy(s,logs,run.Date,0,0,CancellationToken.None,run,2);
+            return s.History.ActBossEffect;
+        }
+        Check(Recover(frost,battle)==7003,"log activation restores a run lost before the boss");
+        Check(Recover(frost,"[OnRunStarted:367] Recording run started",battle)==null &&
+            Recover(frost.Replace("301303","30602").Replace("7003","7001"),battle)==null &&
+            Recover(battle,frost)==null,"unrelated run, other act and later activations are ignored");
     }
 
     private static void TestRewind(string logs)
@@ -208,6 +353,78 @@ internal static class HistoryRecordingTests
             "native trial choices win and the same seed on another hero cannot import a challenge");
     }
 
+    private static void TestRiftOutcomes(string folder)
+    {
+        var fight=Battle(2101,Outcome.Victory);
+        fight.Stage=301101;
+        fight.Number=5;
+        Check(RiftOutcome(fight,failed:true,ended:false)==Outcome.Defeat &&
+              RiftOutcome(fight,failed:false,ended:true)==Outcome.Defeat && fight.Result==Outcome.Victory,
+            "missing a fragment or taking a required skip ends Red Rift without changing the previous victory");
+        var boss=Battle(2101,Outcome.Victory);
+        boss.Boss=true;
+        Check(RiftOutcome(boss,failed:true,ended:true)==Outcome.Defeat &&
+              RiftOutcome(boss,failed:false,ended:true)==Outcome.Victory,
+            "failing the death limit overrides even a won final boss, ordinary teardown does not");
+        boss.Result=Outcome.Defeat;
+        Check(RiftOutcome(boss,failed:false,ended:true)==Outcome.Defeat,
+            "challenge finished after a lost boss is a loss");
+        fight.Result=Outcome.Defeat;
+        Check(RiftOutcome(fight,failed:false,ended:false)==Outcome.Unknown &&
+              RiftOutcome(fight,failed:true,ended:false)==Outcome.Defeat,
+            "rewinding alone keeps the run open, failing a requirement on that battle ends it");
+        fight.Trial=true;
+        Check(RiftOutcome(fight,failed:false,ended:false)==Outcome.Unknown,"lost trial alone stays open");
+
+        var logs=Directory.CreateDirectory(Path.Combine(folder,"logs")).FullName;
+        var source=Path.Combine(logs,"2025-01-01-game.log");
+        void Append(int seed,bool endScreen,int year=2025)
+        {
+            string line=$"[{year}-01-01 01:01:{seed:00}.1234] [INFO] ";
+            var json=System.Text.Json.JsonSerializer.Serialize(new {
+                Seed=seed,CurrentChunkIndex=1,IsBossFloor=false,GlobalPermanentCustomData=new {},
+                HeroDtos=Array.Empty<object>(),ReserveHeroDtos=Array.Empty<object>(),
+                ActiveRelics=new[]{new {EntryRef="seq:Relic_900"}}
+            });
+            File.AppendAllLines(source,new[]{
+                line+"[RunSessionService.cs] [Init:1] Run session initialized with seed "+seed+".",
+                line+"[BattleSimulationService.cs] [LogBattle:1] Starting battle with config: "+json,
+                line+"[EndConditionSystem.cs] [Tick:1] All enemies are dead",
+                line+"[PersistenceService.cs] [DeleteRunData:1] Deleting run data..."
+            });
+            if (endScreen) File.AppendAllText(source,line+"[EndScreenDataProvider.cs] [GetEndScreenData:1] Results\n");
+        }
+        Append(1,false); // An abandoned run must stay hidden.
+        Append(2,true);
+        var v7=new MatchArchive(logs,folder);
+        Check(v7.Refresh(default).Total==1,"a save deletion alone is not a Red Rift loss");
+        Append(3,true);
+        Append(4,true,2099);
+        MatchArchive Open()=>new(logs,folder,record:true);
+        var db=Open();
+        var page=db.Refresh(default);
+        Check(page.Runs.Select(r=>r.Seed).SequenceEqual(new[]{3,2}) &&
+              page.Runs.All(r=>r.Result==Outcome.Defeat && r.Last.Result==Outcome.Victory),
+            "upgrade recovers only confirmed pre-cutover endings, once, preserving won battles");
+        Append(5,true);
+        Check(Open().Refresh(default).Total==2,"upgraded archive stays frozen on restart");
+        var run=db.Resume(Guid.NewGuid(),6,DateTime.Now);
+        run.Difficulty=RedRift;
+        run.Rift=true;
+        run.Fights.Add(boss);
+        run.Result=Outcome.Victory;
+        db.SaveRecording(run);
+        Check(db.Refresh(default).Runs[0].Result==Outcome.Defeat,
+            "older false Red Rift victories are corrected on read");
+        boss.Result=Outcome.Victory;
+        db.SaveRecording(run);
+        Check(db.Refresh(default).Runs[0].Result==Outcome.Victory,"won boss stays a victory");
+        run.Result=Outcome.Defeat;
+        db.SaveRecording(run);
+        Check(db.Refresh(default).Runs[0].Result==Outcome.Defeat && Open().Refresh(default).Runs[0].Last.Result==Outcome.Victory,
+            "late requirement failure updates the cached result and preserves the boss win after restart");
+    }
+
     // An optional copy of a v7 index exercises pagination across the legacy boundary.
     public static void Main(string[] args)
     {
@@ -217,13 +434,14 @@ internal static class HistoryRecordingTests
         try
         {
             TestEncounters();
+            TestRiftOutcomes(Path.Combine(folder,"rift"));
             Check(CanRecord(false,false,false) && !CanRecord(false,true,false) &&
                 !CanRecord(false,false,true) && !CanRecord(true,false,false),"exclude replays and Playground");
             var cleared=ResolveRunOutcome(Outcome.Unknown,Outcome.Victory);
             var teardown=ResolveRunOutcome(cleared,Outcome.Defeat);
             Check(ResolveRunOutcome(teardown,Outcome.Defeat)==Outcome.Victory &&
                 ResolveRunOutcome(Outcome.Defeat,Outcome.Victory)==Outcome.Victory,
-                "challenge completion survives defeat notifications in either order");
+                "normal campaign victory survives teardown notifications in either order");
             Check(ResolveRunOutcome(Outcome.Unknown,Outcome.Defeat,wonFinalBoss:true)==Outcome.Victory,
                 "winning the final boss takes precedence over the player teardown flag");
             Check(ResolveRunOutcome(Outcome.Unknown,Outcome.Defeat)==Outcome.Defeat &&
@@ -246,6 +464,7 @@ internal static class HistoryRecordingTests
             var rewind=Battle(2101,Outcome.Defeat);
             rewind.Seed=412;
             rewind.Encounter=new Encounter { Rule=5013 };
+            rewind.ActBossEffect=7003;
             rewind.Balance=9;
             rewind.RewindActive=true;
             rewind.RewindShards=57;
@@ -261,9 +480,11 @@ internal static class HistoryRecordingTests
             db=Open();
             Check(db.Resume(Guid.NewGuid(),123,DateTime.Today).Fights.Count==0,"same seed cannot inherit another campaign");
             run=db.Resume(id,123,DateTime.Today);
+            Check(run.Last.ActBossEffect==7003,"native act boss effect survives recording and resume");
             Check(run.Fights.Count==1 && run.Last.Party[0].Dead && run.Last.Reserve[0].ChoiceHint==2101,
                 "resume retains reserve specialization and party death");
             var finish=Battle(2102,Outcome.Victory);
+            finish.Boss=true;
             finish.RewindActive=false;
             finish.RewindShards=0;
             finish.ReadCounters();
@@ -295,6 +516,8 @@ internal static class HistoryRecordingTests
                 "retrains stay with the right fight without inference");
             TestPlay(saved,logs);
             TestRewind(logs);
+            TestPartyOrder(logs);
+            TestActBossEffects(logs);
             for (int n=0;n<PageSize+2;n++)
             {
                 run=db.Resume(Guid.NewGuid(),123,DateTime.Today);

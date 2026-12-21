@@ -37,18 +37,43 @@ internal sealed partial class Editor
 
     private void Restore()
     {
+        var player=staging._playerService.Cast<PlayerService>();
+        if(setup.History is {} replay && replay.Stage==setup.Stage)
+        {
+            // The fresh sandbox has already rolled an Act 1 boss. Moving its
+            // floor cursor does not replace that boss's combat effects. Use the
+            // native remove/add notifications, then restore the saved stacks
+            // below so activation cannot reset accumulated Frost, Burn or Poison.
+            var active=player.Data.ActiveActBossRelics;
+            int wanted=replay.ActBossEffect??0;
+            if(active.Count!=0 && (active.Count!=1 || active[0].EntryRef.Id.SequentialId!=wanted))
+                player.ClearActBossRelics();
+            if(wanted!=0 && player.Data.ActiveActBossRelics.Count==0)
+                player.ActivateActBossRelic(RelicRef(wanted));
+        }
         if(setup.History?.Global is {} values)
             foreach(var (key,value) in values)
                 registry.SetPermanentGlobalCustomData(key,RecordedValue(value));
         ApplyCounters();
-        for(int i=0;i<setup.Relics.Count;i++)
-            if(catalog.Relics.ContainsKey(setup.Relics[i])) RestoreOwnedRelic(setup.Relics[i],setup.History?.Relics.ElementAtOrDefault(i));
-        var player=staging._playerService.Cast<PlayerService>();
+        IEnumerable<int> StartingRelics()
+        {
+            foreach(var relic in player.Data.ActiveRelics.Values) yield return relic.EntryRef.Id.SequentialId;
+        }
+        foreach(var (id,recorded,grant) in setup.RelicsToRestore(StartingRelics()))
+        {
+            if(!catalog.Relics.ContainsKey(id)) continue;
+            if(grant) RestoreOwnedRelic(id);
+            if(recorded!=null) RestoreRelic(id,recorded);
+        }
         // Rebuild the native one-fight effect once per sandbox, outside inventory.
         if(setup.Rule!=0) player.ActivateLimitedRelic(RelicRef(setup.Rule),1);
         if(Setup.SoloRule(setup.Rule)) registry.SetTeamSizeFromNetworkData(1);
         if(setup.History is {} history)
         {
+            // Only apply a known event choice, never infer it from a crossroads
+            // prompt (e.g. the safe choice in The Slumbering Monster has no Burn).
+            foreach(int id in history.CombatEventsFor(setup.Stage))
+                player.ActivateLimitedRelic(RelicRef(id),1);
             // Set the native values directly. Spending or restoring a rewind
             // via the service would also trigger rewards and notifications.
             var data=player.Data;
@@ -67,7 +92,7 @@ internal sealed partial class Editor
         foreach(var plan in setup.Heroes.OrderBy(h=>h.Reserve))
         {
             if(!catalog.Heroes.ContainsKey(plan.Id)) continue;
-            var hero=CreateMember(plan);
+            var hero=CreateMember(plan,restoreIdentity:setup.History?.Stage==setup.Stage);
             for(int i=0;i<plan.Equipment.Length;i++)
             {
                 if(!catalog.Items.ContainsKey(plan.Equipment[i])) continue;
@@ -91,7 +116,7 @@ internal sealed partial class Editor
         701 or 703 or 705 or 707 or 710 or 1027 or 1028 or 1029 or 2041 or 6002 or // Shards
         2017 or 3057 or 3058;                                                      // items and heroes
 
-    private void RestoreOwnedRelic(int id,RecordedEffect recorded)
+    private void RestoreOwnedRelic(int id)
     {
         int before=PartySize;
         if(InstantRelic(id))
@@ -102,7 +127,6 @@ internal sealed partial class Editor
             staging._playerService.Cast<PlayerService>().Data.ActiveRelics.Add(relic.Id,relic);
         }
         else staging._playerService.GrantRelic(RelicRef(id));
-        if(recorded!=null) RestoreRelic(id,recorded);
         sizeBonuses[id]=PartySize-before;
     }
 
@@ -182,9 +206,16 @@ internal sealed partial class Editor
         Changed();
     }
 
-    private HeroData CreateMember(UnitPlan plan)
+    private HeroData CreateMember(UnitPlan plan,bool restoreIdentity=false)
     {
         var create=new HeroCreationParams(BaseHero(plan.Id));
+        // Use the normal creation parameter so the registry, board, UI and
+        // simulation all refer to the same hero from the start.
+        if(restoreIdentity && Guid.TryParse(plan.Recorded?.Entity,out var saved) && saved!=Guid.Empty)
+        {
+            var id=new Il2CppSystem.Guid(saved.ToString("D"));
+            if(!members.ContainsKey(new HeroId(id))) create.Guid=new Il2CppSystem.Nullable<Il2CppSystem.Guid>(id);
+        }
         if(plan.X>=0 && plan.Y>=0 && plan.Reserve<0)
             create.StartingPosition=new Il2CppSystem.Nullable<Vector2Int>(new Vector2Int(plan.X,plan.Y));
         if(plan.B>0)
@@ -344,6 +375,15 @@ internal sealed partial class Editor
         var service=flow._effectsService;
         var effects=service.Data;
         var quests=new List<(EffectId Id,int Amount)>();
+        var settled=new List<EffectId>();
+        void RemovePaidProgress(EffectId id)
+        {
+            // The game queues every ongoing quest at its goal, even if its
+            // completion flag is already set. Paid quests must leave both maps.
+            effects.OnGoingQuestEffectsProgress.Remove(id);
+            effects.OnGoingQuestEffectsProgressPreview.Remove(id);
+            while(effects.PendingQuestEffectsToComplete.Remove(id)) { }
+        }
         void Collect(Il2CppSystem.Collections.Generic.List<EffectId> list,RecordedEffect recorded,RelicId? paidRelic=null)
         {
             foreach(var id in list)
@@ -356,10 +396,8 @@ internal sealed partial class Editor
                     goal=Math.Min(goal-1,recorded.Quest?.Progress??0);
                 else if(paidRelic is {} paid)
                 {
-                    // Completing through the service also delivers the prize.
-                    // Restore only the completed state for payout-only quests.
-                    effects.OnGoingQuestEffectsProgress[id]=goal;
-                    effects.PendingQuestEffectsToComplete.Remove(id);
+                    settled.Add(id);
+                    RemovePaidProgress(id);
                     effects.CompletedQuestEffects.Add(id);
                     effects.CompletedRelicQuests.Add(paid);
                     continue;
@@ -389,6 +427,8 @@ internal sealed partial class Editor
         if(quests.Count==0) return;
         foreach(var q in quests) service.IncrementQuestEffectProgress(q.Id,q.Amount);
         service.UpdateQuestProgressStatuses();
+        // Status refresh can rebuild the queue while restoring other quests.
+        foreach(var id in settled) RemovePaidProgress(id);
         service.CompletePendingQuestEffects();
     }
 

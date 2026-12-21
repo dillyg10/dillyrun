@@ -42,6 +42,8 @@ namespace Dillyrun.Playground;
 internal sealed partial class Editor : IDisposable
 {
     private static Editor live;
+    internal static HistoryBattle ReplayingHistory=>
+        live?.setup.History is {} replay && live.setup.Stage==replay.Stage ? replay : null;
     private readonly string file;
     private readonly Action<string> log;
     private readonly Action<ScopeIdentifier,bool> change;
@@ -86,7 +88,10 @@ internal sealed partial class Editor : IDisposable
         Hook(typeof(CatwalkController),"StartIntroCatwalk",nameof(SkipEntrance),true);
         Hook(typeof(DifficultyService),"Init",nameof(SandboxDifficulty));
         Hook(typeof(ChallengeService),"Init",nameof(AllowCampaignChallenges),true);
-        Hook(typeof(BoardService),"Init",nameof(BoardReady));
+        Hook(typeof(BoardService),"Init",nameof(BeforeBoardReady),true);
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(BoardService),"InitializeBoard"),
+            prefix:new HarmonyMethod(typeof(Editor),nameof(BeginEnemyIds)),
+            finalizer:new HarmonyMethod(typeof(Editor),nameof(EndEnemyIds)));
         Hook(typeof(GameRegistryService),"CreateEnemy",nameof(EnemyCreated));
         Hook(typeof(EnemyCardView),"SetEnemy",nameof(EnemyShown));
         Hook(typeof(BoardController),"_HandleNotifications_b__38_0",nameof(Placed));
@@ -271,9 +276,22 @@ internal sealed partial class Editor : IDisposable
         change(ScopeIdentifiers.Battle,false);
     }
 
-    private static void BoardReady(BoardService __instance)
+    private static void BeforeBoardReady(BoardService __instance)
     {
-        if(live!=null) live.board=__instance;
+        var editor=live;
+        if(editor==null) return;
+        editor.board=__instance;
+        if(editor.setup.Rule==0 && editor.setup.History==null) return;
+        try
+        {
+            // Restore() has equipped the party and set all counters. A refresh
+            // after Init runs Red Rift's stat modifiers on already-spawned
+            // enemies through the hero-only registry, seven failures per enemy.
+            if(editor.registry!=null && editor.registry.Data.Enemies.Count==0 &&
+                __instance._gameRegistryService.Pointer==editor.registry.Pointer)
+                __instance._effectsService.RefreshConstantEffects();
+        }
+        catch(Exception ex) { editor.log("Sandbox pre-battle bonuses: "+ex.Message); }
     }
 
     private static void Placed(BoardController __instance,
@@ -497,13 +515,13 @@ internal sealed partial class Editor : IDisposable
                 ApplyCounters();
                 // Recreate completed perks without paying out completed quests again.
                 CompleteQuests(restoring:true);
-                if(setup.Rule!=0 || setup.History!=null) flow._effectsService.RefreshConstantEffects();
                 if(setup.History!=null)
                 {
                     var history=setup.History;
-                    if(formationReady && (history.Fallbacks>0 || history.DefaultPlacement))
+                    var bossNotice=CheckActBossEffect(history);
+                    if(formationReady && (history.Fallbacks>0 || history.DefaultPlacement || bossNotice.Length!=0))
                     {
-                        Notice(((history.Fallbacks>0 ? "Unknown B ranks use the first listed choice. " : "")+
+                        Notice((bossNotice+(history.Fallbacks>0 ? "Unknown B ranks use the first listed choice. " : "")+
                             (history.DefaultPlacement ? "Missing positions use default placement." : "")).Trim());
                         history.Fallbacks=0;
                         history.DefaultPlacement=false;

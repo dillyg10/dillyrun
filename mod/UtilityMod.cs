@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.1", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.2", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;
@@ -805,6 +805,7 @@ public sealed partial class UtilityMod : MelonMod
             m.liveFactory = m.originalReferences.GuidFactory.TryCast<GuidFactory>();
             if (m.liveFactory == null) return;
             m.originalConfig = __0.BattleConfig;
+            m.BeginHistoryComparison(m.originalConfig);
             if (m.originalConfig.EnemyDtos != null)
                 foreach (var enemy in m.originalConfig.EnemyDtos)
                     if (enemy != null) m.enemyIds.Add(enemy.EntityId);
@@ -853,6 +854,7 @@ public sealed partial class UtilityMod : MelonMod
         {
             if (m.hits.Count >= 262144) { m.invalid = true; return; }
             m.hits.Add((m.steps.Count, __3.Id, __2.SourceEntityId, __2.Type, __2.Id, __4, __7));
+            if (m.historyComparison!=null) m.NoteHistoryHit(__0);
             return;
         }
         if (!m.playing || m.privateRunner == null || m.privateRunner.FrameWrapper.Frame.Pointer != __0.Pointer) return;
@@ -963,6 +965,7 @@ public sealed partial class UtilityMod : MelonMod
             m.steps.Add((__0, frame.TimeSinceStart.RawValue, frame.DamageDealtByPlayer, RosterStamp(frame)));
             m.CaptureDamageHistory(frame);
             m.result = frame.Result;
+            if (m.historyComparison!=null && m.result!=SimulationResult.None) m.EndHistoryComparison();
             if (m.result != SimulationResult.None) m.terminalCaptureAt = UnityEngine.Time.unscaledTime;
             if (m.steps.Count == 1 || m.steps.Count % 30 == 0 || m.result != SimulationResult.None)
             {
@@ -1009,6 +1012,7 @@ public sealed partial class UtilityMod : MelonMod
             }
             return false;
         }
+        if (Playground.Editor.TryEnemyId(__instance.Pointer, ref __result)) return false;
         if (m.captureIds && m.liveFactory != null && __instance.Pointer == m.liveFactory.Pointer)
         {
             m.guidDepth++;

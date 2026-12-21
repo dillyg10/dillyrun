@@ -14,6 +14,10 @@ internal sealed partial class MatchArchive
     // relics. They are separate from the player's inventory and its rewards.
     internal static bool IsChallenge(int id) => id is >=5000 and <=5005 or >=5011 and <=5016;
     internal static bool IsTrialRule(int id) => id is >=5500 and <=5511;
+    // Temporary stat changes and start-of-combat effects only. Entries that
+    // award items, currency or relics on expiry must never pay out in a replay.
+    internal static bool IsCombatEventEffect(int id) =>
+        id is >=5100 and <=5112 or 5115 or 5118 or 5120 or 5127 or 5128;
     internal static int TrialGroup(int stage) => (stage/100) switch
     {
         501 => 5500, 502 => 5503, 503 => 5506, 504 => 5509, _ => 0
