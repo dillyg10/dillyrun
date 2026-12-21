@@ -39,6 +39,7 @@ public sealed partial class UtilityMod
     private IntPtr recordingService;
     private Outcome pendingOutcome;
     private bool pendingRiftFailure;
+    private bool tracedCampaignStart;
     private string abandonedHistoryId;
     private bool recordingLastBoss;
 
@@ -87,28 +88,34 @@ public sealed partial class UtilityMod
             pendingRiftFailure=false;
         }
         if (recordedRun==null) return;
+        if (!tracedCampaignStart) LoggerInstance.Msg("Campaign start — capturing lineup.");
         var battle=CaptureLineup(service,config);
         if (battle.Party.Length==0) return;
+        if (!tracedCampaignStart) LoggerInstance.Msg($"Campaign start — lineup captured, party size {battle.Party.Length}.");
         try
         {
-            // Use the same enumeration as the party panel, independent of where
-            // the player dragged the heroes before pressing Fight.
-            var ids=service._gameRegistryDataReader.GetAllHeroIds().GetEnumerator();
-            var iterator=ids.Cast<Il2CppSystem.Collections.IEnumerator>();
-            var roster=new List<string>();
-            while (iterator.MoveNext()) roster.Add(HistoryId(ids.Current.Guid));
-            battle.PartyOrder=battle.OrderFromRoster(roster);
+            if (battle.Party.Length==1) battle.PartyOrder=new[]{0};
+            else
+            {
+                // Use the concrete registry just like Playground's SaveLayout.
+                // Avoid marshalling HeroId through a generic IL2CPP interface.
+                var roster=new List<string>(battle.Party.Length);
+                foreach (var hero in service._gameRegistryDataReader.Data.Heroes.Values)
+                    roster.Add(HistoryId(hero.HeroId.Guid));
+                battle.PartyOrder=battle.OrderFromRoster(roster);
+            }
         }
         catch (Exception ex) { LoggerInstance.Warning("History roster order: "+ex.Message); }
         battle.Stage=session.GetCurrentEncounter()?.TryCast<StageEntry>()?.Id.SequentialId ?? 0;
         battle.Trial=session.IsCurrentEncounterEventFight || battle.Stage/1000==50;
         try
         {
-            var reader=service._playerReader;
-            battle.ActBossEffect=reader.HasActiveActBossRelic()
-                ? reader.GetActiveActBossRelics()[0].EntryRef.Id.SequentialId : 0;
+            // Read the same concrete relic list used by the Playground.
+            var bosses=service._playerReader.Data.ActiveActBossRelics;
+            if (bosses!=null) battle.ActBossEffect=bosses.Count==0 ? 0 : bosses[0].EntryRef.Id.SequentialId;
         }
         catch (Exception ex) { LoggerInstance.Warning("History act boss effect: "+ex.Message); }
+        if (!tracedCampaignStart) LoggerInstance.Msg($"Campaign start — party order and boss effect {battle.ActBossEffect} checked.");
         // The simulation config lists owned relics only. Capture temporary
         // fight rules separately, including the exact objective of a trial.
         try
@@ -137,6 +144,7 @@ public sealed partial class UtilityMod
         recordingLastBoss=!battle.Trial && battle.Boss && session.IsLastChunk && session.IsLastAct;
         recordingService=service.Pointer;
         recordingFight=battle;
+        if (!tracedCampaignStart) LoggerInstance.Msg("Campaign start — battle snapshot ready.");
     }
 
     private static long PlayedSeconds(GameRunPersistenceService save) =>

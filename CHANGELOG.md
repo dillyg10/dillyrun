@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.3
+
+### Campaign crash fix
+
+Fixed a crash that could occur when starting a fight in a regular run, including Red Rift. Match History now reads the party order and act boss effect more safely and skips the party order lookup entirely for solo fights.
+
 ## v1.4.2
 
 ### Playground replays

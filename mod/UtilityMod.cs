@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.2", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.3", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;
@@ -805,7 +805,12 @@ public sealed partial class UtilityMod : MelonMod
             m.liveFactory = m.originalReferences.GuidFactory.TryCast<GuidFactory>();
             if (m.liveFactory == null) return;
             m.originalConfig = __0.BattleConfig;
-            m.BeginHistoryComparison(m.originalConfig);
+            if (Playground.Host.Active) m.BeginHistoryComparison(m.originalConfig);
+            else
+            {
+                m.historyComparison=m.previousHistoryComparison=null;
+                if (!m.tracedCampaignStart) m.LoggerInstance.Msg("Campaign start — preparing combat runner.");
+            }
             if (m.originalConfig.EnemyDtos != null)
                 foreach (var enemy in m.originalConfig.EnemyDtos)
                     if (enemy != null) m.enemyIds.Add(enemy.EntityId);
@@ -816,6 +821,7 @@ public sealed partial class UtilityMod : MelonMod
             m.PrepareReplayConfig(openingConfig);
             m.originalConfig = openingConfig;
             m.captureIds = true;
+            if (!m.tracedCampaignStart && !Playground.Host.Active) m.LoggerInstance.Msg("Campaign start — replay snapshot ready.");
         }
         catch (Exception error) { m.invalid = true; m.LoggerInstance.Warning($"Replay input unavailable: {error.Message}"); }
     }
@@ -837,6 +843,11 @@ public sealed partial class UtilityMod : MelonMod
         m.runner = __result.Pointer;
         m.liveFrame = __result.FrameWrapper?.Frame?.Pointer ?? IntPtr.Zero;
         m.originalRng = __result.FrameWrapper?.Frame?.Rng?.TryCast<QtnRandomProvider>();
+        if (!m.tracedCampaignStart && !Playground.Host.Active)
+        {
+            m.LoggerInstance.Msg("Campaign start — combat runner started.");
+            m.tracedCampaignStart=true;
+        }
         m.combatHud = m.placementHud && m.placementHud.isActiveAndEnabled ? m.placementHud : UnityEngine.Object.FindObjectOfType<BattleUIController>();
         foreach (var volume in UnityEngine.Rendering.VolumeManager.instance.GetVolumes(-1))
             if (volume.isActiveAndEnabled) m.combatVolumes[volume.GetInstanceID()] = volume.weight;
@@ -1012,7 +1023,7 @@ public sealed partial class UtilityMod : MelonMod
             }
             return false;
         }
-        if (Playground.Editor.TryEnemyId(__instance.Pointer, ref __result)) return false;
+        if (Playground.Host.Active && Playground.Editor.TryEnemyId(__instance.Pointer, ref __result)) return false;
         if (m.captureIds && m.liveFactory != null && __instance.Pointer == m.liveFactory.Pointer)
         {
             m.guidDepth++;

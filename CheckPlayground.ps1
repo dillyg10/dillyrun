@@ -29,6 +29,16 @@ try {
     $calls=$entry.Body.Instructions | ForEach-Object { if ($_.Operand -is [Mono.Cecil.MethodReference]) { $_.Operand.Name } }
     if ($calls -contains 'SetSeed') { throw 'Playground startup directly calls SetSeed, which RunSessionRandomProvider rejects.' }
     if ($calls -notcontains 'DebugSetCombatSeedOverride') { throw 'Playground lost its combat seed override.' }
+    $recorderType=$module.GetType('Dillyrun.UtilityMod')
+    $recordFight=$recorderType.Methods | Where-Object Name -eq BeginRecordedFight
+    $recordCalls=$recordFight.Body.Instructions | ForEach-Object { if ($_.Operand -is [Mono.Cecil.MethodReference]) { $_.Operand.Name } }
+    foreach($method in @('GetAllHeroIds','GetActiveActBossRelics','HasActiveActBossRelic')){
+        if($recordCalls -contains $method){throw "Campaign fight start uses the unsafe IL2CPP reader $method"}
+    }
+    if($recordCalls -notcontains 'get_ActiveActBossRelics' -or $recordCalls -notcontains 'get_Heroes'){
+        throw 'Campaign snapshot is missing the concrete roster or act boss data.'
+    }
+    'Checked campaign fight start uses the concrete hero registry and act boss list.'
     'Checked Playground startup uses the combat seed override without directly seeding the run provider.'
 } finally { $module.Dispose() }
 $pgHost=$asm.GetType('Dillyrun.Playground.Host',$true)

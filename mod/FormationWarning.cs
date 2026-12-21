@@ -111,11 +111,9 @@ public sealed partial class UtilityMod
         var reader = formationParty._gameRegistryReader;
         if (reader is null) return null;
         int index = 0;
-        var ids = reader.GetAllHeroIds().GetEnumerator();
-        var iterator = ids.Cast<Il2CppSystem.Collections.IEnumerator>();
-        while (iterator.MoveNext())
+        foreach (var hero in reader.Data.Heroes.Values)
         {
-            var key = ids.Current;
+            var key = hero.HeroId;
             if (reader.IsHeroInReserve(key)) continue;
             if (index >= views.Length) break;
             var slot = views[index++];
