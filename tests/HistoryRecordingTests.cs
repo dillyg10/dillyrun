@@ -355,6 +355,32 @@ internal static class HistoryRecordingTests
 
     private static void TestRiftOutcomes(string folder)
     {
+        var summary=new Run { Rift=true };
+        Check(!ApplyEndScreen(summary,false) && summary.Result==Outcome.Unknown,
+            "an empty run summary cannot create a loss");
+        var shopWin=Battle(2101,Outcome.Victory);
+        summary.Fights.Add(shopWin);
+        Check(ApplyEndScreen(summary,false) && summary.Result==Outcome.Defeat && shopWin.Result==Outcome.Victory,
+            "a failed Red Rift shop requirement ends the run without changing the last won fight");
+        Check(!ApplyEndScreen(summary,false) && !ApplyEndScreen(summary,true) && summary.Result==Outcome.Defeat,
+            "repeat run summaries cannot re-save or reverse a failed requirement");
+        var lostAfterRewind=new Run { Rift=true, Fights={Battle(2101,Outcome.Defeat),Battle(2101,Outcome.Defeat)} };
+        Check(ApplyEndScreen(lostAfterRewind,false) && lostAfterRewind.Result==Outcome.Defeat &&
+              lostAfterRewind.Fights.Count==2,"a run-ending loss after Emergency Rewind keeps both fights");
+        var bossClear=Battle(2101,Outcome.Victory);
+        bossClear.Boss=true;
+        var riftClear=new Run {Rift=true,Fights={bossClear}};
+        Check(ApplyEndScreen(riftClear,true) && riftClear.Result==Outcome.Victory &&
+              !ApplyEndScreen(riftClear,true),"a Red Rift victory saves once");
+        Check(ApplyEndScreen(riftClear,false) && riftClear.Result==Outcome.Defeat && bossClear.Result==Outcome.Victory,
+            "late Red Rift death-limit failure overrides a won boss in the summary only");
+        var normal=new Run { Fights={Battle(2101,Outcome.Defeat)} };
+        Check(ApplyEndScreen(normal,false) && normal.Result==Outcome.Defeat && !ApplyEndScreen(normal,false),
+            "standard defeat can finalize once from the run summary");
+        var standardWin=new Run { Result=Outcome.Victory, Fights={bossClear} };
+        Check(!ApplyEndScreen(standardWin,false) && standardWin.Result==Outcome.Victory,
+            "late teardown cannot overwrite a standard victory");
+
         var fight=Battle(2101,Outcome.Victory);
         fight.Stage=301101;
         fight.Number=5;

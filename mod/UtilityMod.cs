@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.3", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.4", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;

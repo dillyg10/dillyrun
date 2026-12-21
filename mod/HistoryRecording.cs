@@ -30,6 +30,19 @@ internal sealed partial class MatchArchive
         return ended ? Outcome.Defeat : Outcome.Unknown;
     }
 
+    // The run summary can be shown again. Save only a new outcome or a
+    // late Red Rift failure, leaving the actual battle result untouched.
+    internal static bool ApplyEndScreen(Run run,bool isVictory)
+    {
+        if (run.Fights.Count==0 || run.Fights[^1].Result==Outcome.Unknown) return false;
+        if (run.Result!=Outcome.Unknown &&
+            !(run.Rift && run.Result==Outcome.Victory && !isVictory)) return false;
+        run.Result=run.Rift
+            ? RiftOutcome(run.Fights[^1],failed:!isVictory,ended:true)
+            : isVictory ? Outcome.Victory : Outcome.Defeat;
+        return true;
+    }
+
     private static void CorrectRiftVictory(Run run)
     {
         // Older recorders interpreted "challenge finished" as a win even

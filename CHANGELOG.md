@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.4
+
+### Red Rift crash fix
+
+Fixed a crash that could happen when you lost a Red Rift fight after using Emergency Rewind. Match History now reads the outcome from the completed battle and the run summary. A rewind keeps the run open, and the final loss is recorded once.
+
 ## v1.4.3
 
 ### Campaign crash fix

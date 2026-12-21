@@ -83,12 +83,23 @@ try {
 if(!$mayRecord.GetValue($mod)){throw 'Campaign recording stayed disabled after Playground'}
 $recorder=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mod/HistoryRecorder.cs') -Raw
 $bindings=[regex]::Matches($recorder,'(?:Patch|DeclaredMethod)\(typeof\((\w+)\),"([^"]+)"\)?,\s*(?:prefix:Hook\()?nameof\((\w+)\)')
-if($bindings.Count -lt 6){throw 'Missing campaign recording hooks'}
+$recorderTargets=$bindings | ForEach-Object { $_.Groups[1].Value+'.'+$_.Groups[2].Value }
+foreach($required in 'BattleSimulationService.CreateBattleConfig','BattleSimulationService.OnBattleFinished',
+                     'RunSessionService.AbandonRunAsync','EndScreenController.Show'){
+    if($recorderTargets -notcontains $required){throw "Missing campaign recording hook $required"}
+}
+foreach($unsafe in 'RunSessionService.SetRunState','GameRunPersistenceService.OnPlayerDefeated',
+                   'RunSessionService.OnChallengeStateChanged'){
+    if($recorderTargets -contains $unsafe){throw "Match History still intercepts defeat processing via $unsafe"}
+}
 foreach($binding in $bindings){
     $owner=$ts|Where-Object Name -eq $binding.Groups[1].Value
     $method=$owner.GetMethod($binding.Groups[2].Value,62)
     $hook=$utility.GetMethod($binding.Groups[3].Value,42)
     if(!$method -or !$hook){throw "Missing match recording hook $binding"}
+    if($hook.Name -eq 'HistoryEndScreen' -and $method.GetParameters()[0].Name -ne 'isVictory'){
+        throw 'The first end screen argument no longer identifies the run result.'
+    }
     foreach($arg in $hook.GetParameters()){
         $expected=switch($arg.Name){
             '__instance' { $owner }
