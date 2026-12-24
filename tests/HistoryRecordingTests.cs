@@ -599,7 +599,8 @@ internal static class HistoryRecordingTests
             "clipboard bitmap has the expected orientation, channel order and opaque pixels");
         string logs=Directory.CreateDirectory(Path.Combine(folder,"logs")).FullName;
         MatchArchive Open()=>new(logs,folder,record:true);
-        StatsTotals Load(MatchArchive db) => db.StatsFor(db.Refresh(default),default).GetAwaiter().GetResult();
+        var pool=new HashSet<int>{6001,1025,3037};
+        StatsTotals Load(MatchArchive db) => db.StatsFor(db.Refresh(default),default,startingPool:pool).GetAwaiter().GetResult();
         var start=new DateTime(2026,12,15,16,0,0,DateTimeKind.Utc);
         var db=Open();
         var empty=Load(db);
@@ -607,8 +608,12 @@ internal static class HistoryRecordingTests
         Run Make(int offset,Outcome result)
         {
             var first=Battle(2101,Outcome.Defeat);
-            first.Relics=new[]{900,720,782,51};
+            first.Act=1;
+            first.Number=1;
+            first.Stage=10000;
+            first.Relics=new[]{900,720,6001,1025};
             first.Party=new[]{Unit(8,801)};
+            first.Reserve=Array.Empty<Hero>();
             first.Party[0].Items=new[]{99};
             first.DefeatedEnemies=new[]{42};
             first.ReadCounters();
@@ -620,6 +625,7 @@ internal static class HistoryRecordingTests
                 RecordingId=Guid.NewGuid().ToString("N"),Fights=new(){first,last},Final=last.EndSnapshot() };
             run.Final.Reserve[0].ChoiceHint=2103;
             run.Final.Reserve[0].Items=new[]{0,45};
+            run.Final.Party[0].Items=new[]{40,501,502,503,504,505,40};
             run.Final.Relics=new[]{900,720,782,50,50};
             run.Final.Rush=11;
             run.Final.Stall=5;
@@ -667,22 +673,52 @@ internal static class HistoryRecordingTests
               three.Dealt==9000000000L && three.Taken==210 && three.Measured==3 && three.Battles==6,
             "partial losses, duplicate opponents and missing historical damage");
         Check(three.Shards==87 && three.Rushes==33 && three.Stalls==15,"use one final set of counters per run");
+        Check(three.MostRushes==11 && three.MostStalls==5 && three.StartingHeroes.Single().Key==8 &&
+            three.StartingHeroes[8]==3 && three.StartingRelics.Single().Key==6001 && three.StartingRelics[6001]==3,
+            "one opening pick per run, skipping the Rift, starter kits and a bonus relic granted by Starter Bundle");
+        var late=Make(10,Outcome.Victory);
+        late.Fights[0].Number=3;
+        var openings=new StatsTotals();
+        openings.Include(late,startingPool:pool);
+        Check(openings.Games==1 && openings.StartingHeroes.Count==0 && openings.StartingRelics.Count==0,
+            "mid-campaign logs cannot supply starting choices");
+        var noRelic=Make(11,Outcome.Defeat);
+        noRelic.Fights[0].Relics=new[]{900};
+        noRelic.Final.Party[0].Items=new[]{500,501,502,503,504,505,506};
+        openings.Include(noRelic,startingPool:pool);
+        Check(openings.StartingHeroes[8]==1 && openings.StartingRelics.Count==0 &&
+            openings.Items.Keys.OrderBy(id=>id).SequenceEqual(new[]{40,45,500,506}),
+            "keep the starting hero without a relic and exclude only the Seal and temporary crystals from gear");
         Check(ReferenceEquals(three,Load(db)),"warm overview reuses its snapshot");
-        var file=Path.Combine(folder,"MatchHistory","recorded","stats-v3.json");
+        var file=Path.Combine(folder,"MatchHistory","recorded","stats-v5.json");
         var reopened=Load(Open());
         Check(File.Exists(file) && reopened.BestStreak==3 && reopened.Breakdown(false)==(0,3,0) &&
-            reopened.Breakdown(true)==(0,3,0),"durable overview after restart");
+            reopened.Breakdown(true)==(0,3,0) && reopened.StartingHeroes[8]==3 && reopened.StartingRelics[6001]==3 &&
+            reopened.MostRushes==11 && reopened.MostShards==29 && reopened.MostStalls==5,"durable overview after restart");
+        var revisedPool=db.StatsFor(db.Refresh(default),default,startingPool:new[]{1025}).GetAwaiter().GetResult();
+        Check(revisedPool.StartingRelics.Single().Key==1025 && revisedPool.StartingRelics[1025]==3,
+            "rebuild recorded starter picks when the selection pool changes");
         var changed=Make(3,Outcome.Defeat);
         changed.Difficulty=SS;
+        changed.Fights[0].Relics=new[]{900,3037};
+        changed.Final.Stall=88;
+        changed.Final.Rush=278;
+        changed.Final.Shards=345;
         db.SaveRecording(changed);
         db.SaveRecording(Make(4,Outcome.Victory));
         Check(Load(db).BestStreak==3 && Load(db).Wins==4 && Load(db).Breakdown(false)==(0,4,1) &&
               Load(db).Breakdown(true)==(0,4,0),"loss breaks streak and only counts toward games played");
+        Check(Load(db).MostStalls==88 && Load(db).MostRushes==278 && Load(db).MostShards==345 &&
+            Load(db).StartingRelics[3037]==1,
+            "a loss can set a record and select a starter outside the 6000 series");
         changed.Result=Outcome.Victory;
+        changed.Final.Rush=2;
         db.SaveRecording(changed);
-        Check(Load(db).BestStreak==5 && Load(db).Breakdown(true)==(0,4,1),"corrected run replaces existing contribution");
+        Check(Load(db).BestStreak==5 && Load(db).Breakdown(true)==(0,4,1) && Load(db).MostRushes==11 &&
+            Load(db).MostStalls==88,"corrected run replaces existing contribution");
         File.Delete(Path.Combine(Path.GetDirectoryName(file),changed.RecordingId+".json.gz"));
-        Check(Load(db).Games==4 && Load(db).BestStreak==4 && Load(db).Breakdown(true)==(0,4,0),"deleted runs no longer count");
+        Check(Load(db).Games==4 && Load(db).BestStreak==4 && Load(db).Breakdown(true)==(0,4,0) &&
+            Load(db).MostStalls==5 && Load(db).MostShards==29 && !Load(db).StartingRelics.ContainsKey(3037),"deleted runs no longer count");
         File.WriteAllText(file,"broken");
         Check(Load(Open()).Games==4 && File.ReadAllText(file)!="broken","rebuild damaged stats cache");
         var e=new EndlessProgress();
@@ -728,16 +764,22 @@ internal static class HistoryRecordingTests
             .GroupBy(row=>row[0]/100).ToDictionary(group=>group.Key,group=>group
                 .Select(row=>new HistoryChoices.Option(row[0],row[1],row[2],row[3])).ToArray());
         var clock=System.Diagnostics.Stopwatch.StartNew();
-        var totals=archive.StatsFor(page,default,catalog).GetAwaiter().GetResult();
+        // Snapshot of the demo's Starting Pool, including Shard Maximizer and the Vessels.
+        var starters=Enumerable.Range(6001,38).Except(new[]{6011}).Concat(new[]{3037,1018})
+            .Concat(Enumerable.Range(1020,10)).ToHashSet();
+        var totals=archive.StatsFor(page,default,catalog,starters).GetAwaiter().GetResult();
         var initial=clock.ElapsedMilliseconds;
         var reopened=Open();
         var head=reopened.Refresh(default);
         clock.Restart();
-        var warm=reopened.StatsFor(head,default,catalog).GetAwaiter().GetResult();
+        var warm=reopened.StatsFor(head,default,catalog,starters).GetAwaiter().GetResult();
         var cached=clock.ElapsedMilliseconds;
         var finalHeroes=new Dictionary<int,int>();
         var finalGear=new Dictionary<int,int>();
         var finalRelics=new Dictionary<int,int>();
+        var openingHeroes=new Dictionary<int,int>();
+        var openingRelics=new Dictionary<int,int>();
+        int mostRushes=0,mostShards=0,mostStalls=0;
         int wins=0, games=0, battles=0;
         var playedByMode=new int[3];
         var wonByMode=new int[3];
@@ -750,10 +792,21 @@ internal static class HistoryRecordingTests
             playedByMode[mode]++;
             if (run.Result==Outcome.Victory) { wins++; wonByMode[mode]++; }
             battles+=run.Fights.Count;
+            var first=run.Fights.First();
+            if (first.Act==1 && first.Number==1 && !first.Trial && !first.Boss)
+            {
+                if (first.Party.Length==1 && first.Party[0].Id>0) StatsTotals.Count(openingHeroes,first.Party[0].Id);
+                int pick=first.Relics.FirstOrDefault(starters.Contains);
+                if (pick>0) StatsTotals.Count(openingRelics,pick);
+            }
             var board=run.Final??run.Fights.Last();
+            mostRushes=Math.Max(mostRushes,board.Rush);
+            mostShards=Math.Max(mostShards,board.Shards);
+            mostStalls=Math.Max(mostStalls,board.Stall);
             var party=board.Party.Concat(board.Reserve);
             foreach (var id in party.Select(h=>h.Id).Where(id=>id>0).Distinct()) StatsTotals.Count(finalHeroes,id);
-            foreach (var id in party.SelectMany(h=>h.Items).Where(id=>id>0).Distinct()) StatsTotals.Count(finalGear,id);
+            foreach (var id in party.SelectMany(h=>h.Items).Where(id=>id>0 && (id<501 || id>505)).Distinct())
+                StatsTotals.Count(finalGear,id);
             foreach (var id in board.Relics.Distinct())
                 if (id>0 && id!=900 && (id<720 || id>782)) StatsTotals.Count(finalRelics,id);
             rush+=Math.Max(0,run.Last.Rush);
@@ -762,6 +815,10 @@ internal static class HistoryRecordingTests
         }
         foreach (var s in new[]{totals,warm})
         {
+            Check(s.StartingHeroes.OrderBy(x=>x.Key).SequenceEqual(openingHeroes.OrderBy(x=>x.Key)) &&
+                s.StartingRelics.OrderBy(x=>x.Key).SequenceEqual(openingRelics.OrderBy(x=>x.Key)) &&
+                s.MostRushes==mostRushes && s.MostShards==mostShards && s.MostStalls==mostStalls,
+                $"opening picks match {openingHeroes.Values.Sum()} heroes and {openingRelics.Values.Sum()} relics, records {mostRushes} Rush / {mostShards} Shards / {mostStalls} Stall");
             Check(s.Breakdown(false)==(playedByMode[0],playedByMode[1],playedByMode[2]) &&
                 s.Breakdown(true)==(wonByMode[0],wonByMode[1],wonByMode[2]),
                 $"Red Rift / SSS / Other — played {s.Breakdown(false)}, wins {s.Breakdown(true)}");
@@ -780,6 +837,8 @@ internal static class HistoryRecordingTests
             "reopened archive retains final specialization frequencies");
         foreach (var pair in warm.Heroes.OrderByDescending(x=>x.Value).Take(4))
             Console.WriteLine($"Hero {pair.Key} on {pair.Value} boards, favorite B: {warm.Specializations.GetValueOrDefault(pair.Key)?.MaxBy(p=>p.Value)}");
+        Console.WriteLine($"Starting heroes {string.Join(", ",warm.StartingHeroes.OrderByDescending(x=>x.Value).Take(4))}, " +
+            $"starting relics {string.Join(", ",warm.StartingRelics.OrderByDescending(x=>x.Value).Take(4))}");
         Console.WriteLine($"Stats indexing {initial} ms, reopening {cached} ms. Endless floor {warm.HighestEndlessFloor}, streak {warm.BestStreak}, " +
             $"lead hero {warm.Heroes.MaxBy(p=>p.Value)}, items {string.Join(", ",warm.Items.OrderByDescending(x=>x.Value).Take(4))}, {warm.MissingKills} battles without kill data.");
     }

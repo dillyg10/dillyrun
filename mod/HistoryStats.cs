@@ -16,9 +16,11 @@ internal sealed partial class MatchArchive
     internal sealed class StatsTotals
     {
         public int Games, Wins, BestStreak, Battles, Measured, MissingKills, HighestEndlessFloor;
+        public int MostRushes, MostShards, MostStalls;
         public long Rushes, Shards, Stalls, Dealt, Taken;
         public Dictionary<int,int> GamesByDifficulty=new(), WinsByDifficulty=new();
         public Dictionary<int,int> Heroes=new(), Items=new(), Relics=new(), Stages=new();
+        public Dictionary<int,int> StartingHeroes=new(), StartingRelics=new();
         public Dictionary<int,Dictionary<int,int>> Specializations=new();
         public Dictionary<string,int> Enemies=new();
         public Dictionary<int,Dictionary<string,int>> StageDeaths=new();
@@ -35,7 +37,8 @@ internal sealed partial class MatchArchive
             return (rift,sss,(wins ? Wins : Games)-rift-sss);
         }
 
-        internal void Include(Run run,Dictionary<int,HistoryChoices.Option[]> catalog=null)
+        internal void Include(Run run,Dictionary<int,HistoryChoices.Option[]> catalog=null,
+            IReadOnlySet<int> startingPool=null)
         {
             if (run.Result==Outcome.Unknown || run.Fights.Count==0 || run.Difficulty==Unknown) return;
             Games++;
@@ -52,6 +55,26 @@ internal sealed partial class MatchArchive
             Rushes+=Math.Max(0,run.Last.Rush);
             Shards+=Math.Max(0,run.Last.Shards);
             Stalls+=Math.Max(0,run.Last.Stall);
+            MostRushes=Math.Max(MostRushes,run.Last.Rush);
+            MostShards=Math.Max(MostShards,run.Last.Shards);
+            MostStalls=Math.Max(MostStalls,run.Last.Stall);
+            // A resumed log can start mid-campaign. The opening fight has one
+            // selected hero. A rewind of that fight must not count a second time.
+            var opening=run.Fights[0];
+            if (opening is { Act:1, Number:1, Trial:false, Boss:false })
+            {
+                if (opening.Party is { Length:1 } && opening.Party[0].Id>0)
+                    Count(StartingHeroes,opening.Party[0].Id);
+                // ActiveRelics preserves acquisition order. Starter Bundle can
+                // grant a second eligible relic before combat even begins.
+                if (startingPool!=null)
+                    foreach (int id in opening.Relics)
+                        if (id>0 && id!=RedRift && startingPool.Contains(id))
+                        {
+                            Count(StartingRelics,id);
+                            break;
+                        }
+            }
             // Same final snapshot as the top-level history row. A build with
             // three copies of an item still represents one run with that item.
             var board=run.Last;
@@ -79,8 +102,10 @@ internal sealed partial class MatchArchive
                         Count(counts,choice);
                     }
                 }
+                // Rift Seal, Power Crystal (both sizes), Protection Crystal
+                // and Force Crystal all use the same Unique rarity as real gear.
                 foreach (var item in hero.Items??Array.Empty<int>())
-                    if (item>0 && items.Add(item)) Count(Items,item);
+                    if (item>0 && item is not (>=501 and <=505) && items.Add(item)) Count(Items,item);
             }
             foreach (var id in board.Relics.Distinct())
                 if (id>0 && id!=RedRift && id is not (>=720 and <=782)) Count(Relics,id);
@@ -115,6 +140,9 @@ internal sealed partial class MatchArchive
             Wins+=other.Wins;
             Rushes+=other.Rushes;
             Stalls+=other.Stalls;
+            MostRushes=Math.Max(MostRushes,other.MostRushes);
+            MostShards=Math.Max(MostShards,other.MostShards);
+            MostStalls=Math.Max(MostStalls,other.MostStalls);
             Shards+=other.Shards;
             Dealt+=other.Dealt;
             Taken+=other.Taken;
@@ -133,6 +161,8 @@ internal sealed partial class MatchArchive
             Add(GamesByDifficulty,other.GamesByDifficulty);
             Add(WinsByDifficulty,other.WinsByDifficulty);
             Add(Heroes,other.Heroes);
+            Add(StartingHeroes,other.StartingHeroes);
+            Add(StartingRelics,other.StartingRelics);
             Add(Items,other.Items);
             Add(Relics,other.Relics);
             Add(Enemies,other.Enemies);
@@ -158,11 +188,12 @@ internal sealed partial class MatchArchive
         }
     }
 
-    private const int StatsVersion=3;
+    private const int StatsVersion=5;
     private sealed class StatsIndex
     {
         public int Version;
         public string Archive;
+        public string StartingPool;
         public StatsTotals Imported, Total;
         public Dictionary<string,StatsTotals> Recorded=new();
     }
@@ -197,12 +228,15 @@ internal sealed partial class MatchArchive
     private Task<StatsTotals> statsTask;
 
     internal Task<StatsTotals> StatsFor(Page page,CancellationToken token,
-        Dictionary<int,HistoryChoices.Option[]> catalog=null)
+        Dictionary<int,HistoryChoices.Option[]> catalog=null,IEnumerable<int> startingPool=null)
     {
         // The snapshot contains only value types, never native objects.
         // Recompute inferred choices when the specialization sheet changes.
         var signature=catalog==null ? "" : string.Join(";",catalog.OrderBy(x=>x.Key)
             .Select(p=>p.Key+":"+string.Join(",",p.Value.Select(o=>$"{o.Id}/{o.Active}/{o.Passive}/{o.Class}"))));
+        var pool=startingPool?.ToHashSet()??new HashSet<int>();
+        string poolKey=string.Join(",",pool.OrderBy(id=>id));
+        signature+="|"+poolKey;
         lock (statsGate)
         {
             if (page==statsPage && statsCatalog==signature && statsTask!=null && !statsTask.IsFaulted && !statsTask.IsCanceled)
@@ -210,7 +244,7 @@ internal sealed partial class MatchArchive
             statsPage=page;
             statsCatalog=signature;
             var paths=completed;
-            return statsTask=Task.Run(()=>BuildStats(page,paths,catalog,signature,token),token);
+            return statsTask=Task.Run(()=>BuildStats(page,paths,catalog,signature,pool,poolKey,token),token);
         }
     }
 
@@ -218,7 +252,7 @@ internal sealed partial class MatchArchive
         $"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
 
     private StatsTotals BuildStats(Page page,string[] paths,Dictionary<int,HistoryChoices.Option[]> catalog,
-        string signature,CancellationToken token)
+        string signature,HashSet<int> pool,string poolKey,CancellationToken token)
     {
         void Check()
         {
@@ -237,19 +271,20 @@ internal sealed partial class MatchArchive
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { }
         static bool Valid(StatsTotals value,int count) =>
             value!=null && value.Results?.Count==count && value.Heroes!=null && value.Items!=null &&
+            value.StartingHeroes!=null && value.StartingRelics!=null &&
             value.GamesByDifficulty?.Values.Sum(x=>(long)x)==value.Games &&
             value.WinsByDifficulty?.Values.Sum(x=>(long)x)==value.Wins &&
             value.Stages!=null && value.Relics!=null && value.Enemies!=null &&
             value.Specializations!=null && value.Specializations.Values.All(counts=>counts!=null) &&
             value.StageDeaths!=null && value.StageDeaths.Values.All(names=>names!=null) &&
             value.Results.All(x=>x!=long.MinValue && Math.Abs(x)<=DateTime.MaxValue.Ticks);
-        if (prior?.Version!=StatsVersion || prior.Recorded==null || !Valid(prior.Total,0) ||
+        if (prior?.Version!=StatsVersion || prior.StartingPool!=poolKey || prior.Recorded==null || !Valid(prior.Total,0) ||
             !Valid(prior.Imported,legacy.Cached.Total) || prior.Recorded.Values.Any(x=>!Valid(x,1))) prior=null;
         bool same=prior?.Archive==stamp;
         if (same && prior.Total?.Games==page.Total && recordings.Count==prior.Recorded.Count &&
             recordings.Keys.All(prior.Recorded.ContainsKey)) return prior.Total;
 
-        var next=new StatsIndex { Version=StatsVersion,Archive=stamp,Imported=same?prior.Imported:new(),Total=new() };
+        var next=new StatsIndex { Version=StatsVersion,Archive=stamp,StartingPool=poolKey,Imported=same?prior.Imported:new(),Total=new() };
         if (!same)
         {
             var losses=new Dictionary<(int,ulong),int>();
@@ -259,7 +294,7 @@ internal sealed partial class MatchArchive
                 var batch=i==0 ? legacy.Cached : legacy.ReadPage(i,out _);
                 foreach (var run in batch.Runs)
                 {
-                    next.Imported.Include(run,catalog);
+                    next.Imported.Include(run,catalog,pool);
                     foreach (var fight in run.Fights)
                         if (fight.Result==Outcome.Defeat && fight.DefeatedEnemies==null && fight.Stage>0 && fight.Fingerprint!=0)
                             losses.TryAdd((fight.Seed,fight.Fingerprint),fight.Stage);
@@ -274,7 +309,7 @@ internal sealed partial class MatchArchive
             if (prior==null || !prior.Recorded.TryGetValue(pair.Key,out var piece))
             {
                 piece=new StatsTotals();
-                piece.Include(ReadRecording(pair.Value));
+                piece.Include(ReadRecording(pair.Value),startingPool:pool);
             }
             next.Recorded.Add(pair.Key,piece);
             next.Total.Merge(piece);

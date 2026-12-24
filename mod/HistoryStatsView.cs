@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using Il2CppEmber.Balancing;
-using Il2CppEmber.Balancing.Sheets.Characters;
+using Il2CppEmber.Balancing.Common;
 using Il2CppEmber.Balancing.Sheets.Items;
 using Il2CppEmber.Balancing.Sheets.Relics;
-using Il2CppEmber.Balancing.Common;
 using Il2CppTMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -87,7 +85,7 @@ public sealed partial class UtilityMod
                 statsSource=source;
                 var options=new Dictionary<int,HistoryChoices.Option[]>();
                 foreach (int id in source.HeroIds??Array.Empty<int>()) options[id]=OptionsFor(id);
-                statsRead=mod.historyArchive.StatsFor(source,mod.historyCancel.Token,options);
+                statsRead=mod.historyArchive.StatsFor(source,mod.historyCancel.Token,options,StartingRelicPool());
                 if (overview) overview.gameObject.SetActive(false);
                 shareButton.interactable=false;
                 statsMessage.text="Counting your adventures…";
@@ -284,32 +282,64 @@ public sealed partial class UtilityMod
             RecordBest(506,"HIGHEST ENDLESS\nFLOOR REACHED",floor,Symbol("Difficulty_SSS","Rank_SSS"),"SSS");
         }
 
-        private void DrawRanking(float x,string label,Highlight[] results,Color color,bool diamond=false,bool enemy=false)
+        private void StatPortrait(RectTransform card,Art art,float x,float y,float size)
         {
-            var card=Tile(label,x,416,552,255,color);
-            var top=results[0];
-            StatsHint(card,top.Art,0,4,321,251);
+            if (!art.Icon) return;
+            StatPicture(card,art.Icon,x+1,y+1,size-2,size-2);
+            StatPicture(card,FrameAt(heroFrames,heroFrames?.Length==4?0:1),x,y,size,size);
+        }
+
+        private void DrawRanking(float x,string label,Highlight[] results,Color color,bool diamond=false,bool hero=false)
+        {
+            var card=Tile(label,x,416,410,255,color);
             const TextAlignmentOptions center=TextAlignmentOptions.Center;
-            StatText(card,label,10,12,301,37,20,color,center);
-            if (enemy) StatPicture(card,StatsEnemySprite(top.Art),46,48,230,120);
-            else FramedIcon(card,top.Art,160,107,111,diamond);
-            var name=StatText(card,top.Art.Name??"—",14,166,293,47,29,Ivory,center);
+            StatText(card,label,9,7,392,39,20,color,center);
+            Fill(card,14,46,382,1,Rule);
+            var top=results[0];
+            StatsHint(card,top.Art,0,47,190,208);
+            if (hero) StatPortrait(card,top.Art,47,57,96);
+            else FramedIcon(card,top.Art,95,105,96,diamond);
+            var name=StatText(card,top.Art.Name??"—",8,158,174,52,24,Ivory,center);
             name.enableWordWrapping=true;
-            StatText(card,top.Count==0?"":$"{top.Count:N0} "+(enemy?"defeated":"runs"),12,211,297,34,21,color,center);
-            Fill(card,321,4,231,251,new Color(.025f,.035f,.04f,.38f));
-            Fill(card,321,18,1,219,Rule);
+            StatText(card,top.Count==0?"":top.Count==1?"1 run":$"{top.Count:N0} runs",8,211,174,33,20,color,center);
+            Fill(card,190,47,219,207,new Color(.025f,.035f,.04f,.38f));
+            Fill(card,190,57,1,187,Rule);
             for (int i=1;i<4;i++)
             {
-                float y=11+(i-1)*79;
-                if (i>1) Fill(card,335,y,202,1,Rule);
                 var row=results[i];
                 if (row.Count==0) continue;
-                StatsHint(card,row.Art,322,y,230,79);
-                if (enemy) StatPicture(card,StatsEnemySprite(row.Art),328,y+8,71,63);
-                else FramedIcon(card,row.Art,365,y+40,57,diamond);
-                var text=StatText(card,row.Art.Name,404,y+7,139,42,18,Ivory);
+                float y=49+(i-1)*68;
+                if (i>1) Fill(card,201,y,196,1,Rule);
+                StatsHint(card,row.Art,191,y,218,68);
+                if (hero) StatPortrait(card,row.Art,201,y+10,48);
+                else FramedIcon(card,row.Art,225,y+34,48,diamond);
+                var text=StatText(card,row.Art.Name,258,y+3,142,38,17,Ivory);
                 text.enableWordWrapping=true;
-                StatText(card,row.Count.ToString("N0"),404,y+46,136,28,20,color);
+                StatText(card,row.Count.ToString("N0"),258,y+40,142,24,19,color);
+            }
+        }
+
+        private void DrawGuild(Totals s)
+        {
+            var guild=FavoriteGuild(s,out var members);
+            var tile=Tile("Most played guild",1294,687,410,159,Orchid);
+            StatsHint(tile,guild.Art,0,0,410,159);
+            StatText(tile,"MOST PLAYED GUILD",16,9,378,38,21,Orchid,TextAlignmentOptions.Center);
+            StatPicture(tile,guild.Art.Icon,10,52,68,85);
+            StatText(tile,guild.Art.Name??"—",82,55,162,45,29,Ivory,TextAlignmentOptions.Center);
+            StatText(tile,guild.Count>0?$"{guild.Count:N0} hero appearances":"",80,99,166,32,16,Muted,TextAlignmentOptions.Center);
+            Fill(tile,253,52,1,84,Rule);
+            // Keep both rows above the clipboard credit. Center the last row
+            // for guilds with fewer than six playable members.
+            const int columns=3, pitch=46;
+            int count=Math.Min(members.Count,columns*2);
+            for (int i=0;i<count;i++)
+            {
+                int row=i/columns, rowSize=Math.Min(columns,count-row*columns);
+                int x=333-rowSize*pitch/2+i%columns*pitch+2;
+                int y=(count<=columns?73:50)+row*pitch;
+                StatPortrait(tile,members[i],x,y,42);
+                StatsHint(tile,members[i],x,y,42,42);
             }
         }
 
@@ -324,28 +354,24 @@ public sealed partial class UtilityMod
             DrawHeroes(s);
             DrawRecords(s);
             DrawRanking(16,"MOST PLAYED ITEM",Favorites("Item",s.Items),Sky);
-            DrawRanking(584,"MOST PLAYED RELIC",Favorites("Relic",s.Relics),Amber,diamond:true);
-            DrawRanking(1152,"MOST DEFEATED DRAGON",EnemyHighlights(s),Orchid,enemy:true);
+            DrawRanking(442,"MOST PLAYED RELIC",Favorites("Relic",s.Relics),Amber,diamond:true);
+            DrawRanking(868,"MOST CHOSEN STARTING RELIC",Favorites("Relic",s.StartingRelics,starting:true),Orchid,diamond:true);
+            DrawRanking(1294,"MOST CHOSEN STARTING HERO",Favorites("Hero",s.StartingHeroes),Jade,hero:true);
 
-            void Counter(float x,string label,long value,Color color,Sprite icon)
+            void Counter(float x,string label,long value,Color color,Sprite icon,int best)
             {
                 var card=Tile(label,x,687,410,159,color);
-                StatText(card,label,20,15,370,42,21,color,TextAlignmentOptions.Center);
-                StatPicture(card,icon,30,72,56,56);
-                StatText(card,value.ToString("N0"),92,52,295,88,57,Ivory,TextAlignmentOptions.Center);
+                StatText(card,label,16,9,378,38,21,color,TextAlignmentOptions.Center);
+                StatPicture(card,icon,30,56,56,56);
+                StatText(card,value.ToString("N0"),92,43,295,76,54,Ivory,TextAlignmentOptions.Center);
+                StatText(card,$"Most in a run ({best:N0})",16,117,378,31,18,Muted,TextAlignmentOptions.Center);
             }
             var rush=Symbol("Rush");
             var stall=Symbol("Stall");
-            Counter(16,"TOTAL RUSHES",s.Rushes,Amber,rush?rush:SummaryIcon(7));
-            Counter(442,"TOTAL SHARDS GENERATED",s.Shards,Jade,Symbol("Shard","Shard_S"));
-            Counter(868,"TOTAL STALLS",s.Stalls,Sky,stall?stall:SummaryIcon(8));
-            var guild=FavoriteGuild(s);
-            var tile=Tile("Most played guild",1294,687,410,159,Orchid);
-            StatsHint(tile,guild.Art,0,0,410,159);
-            StatText(tile,"MOST PLAYED GUILD",20,15,370,42,21,Orchid,TextAlignmentOptions.Center);
-            StatPicture(tile,guild.Art.Icon,23,64,76,76);
-            StatText(tile,guild.Art.Name??"—",108,53,282,58,36,Ivory,TextAlignmentOptions.Center);
-            StatText(tile,guild.Count>0?$"{guild.Count:N0} hero appearances":"",105,106,287,35,18,Muted,TextAlignmentOptions.Center);
+            Counter(16,"TOTAL RUSHES",s.Rushes,Amber,rush?rush:SummaryIcon(7),s.MostRushes);
+            Counter(442,"TOTAL SHARDS GENERATED",s.Shards,Jade,Symbol("Shard","Shard_S"),s.MostShards);
+            Counter(868,"TOTAL STALLS",s.Stalls,Sky,stall?stall:SummaryIcon(8),s.MostStalls);
+            DrawGuild(s);
         }
     }
 }

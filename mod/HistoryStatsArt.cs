@@ -3,12 +3,16 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2CppEmber.Balancing;
 using Il2CppEmber.Balancing.Common;
-using Il2CppEmber.Balancing.Sheets.Characters.Enemies;
+using Il2CppEmber.Balancing.Rewards;
 using Il2CppEmber.Balancing.Sheets.Characters.Guilds;
+using Il2CppEmber.Balancing.Sheets.Characters.Heroes;
 using Il2CppEmber.Balancing.Sheets.Characters.Specializations;
+using Il2CppEmber.Balancing.Sheets.Items;
+using Il2CppEmber.Balancing.Sheets.RelicPools;
 using Il2CppEmber.Balancing.Sheets.Relics;
 using Il2CppEmber.Scopes.Application.Difficulty;
 using Il2CppEmber.Scopes.MainMenu.UI;
+using Il2Cppgg.leyline.balancing.Data;
 using Il2CppTMPro;
 using UnityEngine;
 using Object=UnityEngine.Object;
@@ -20,7 +24,6 @@ public sealed partial class UtilityMod
 {
     private sealed partial class HistoryWindow
     {
-        private readonly Dictionary<int,Sprite> statsEnemies=new();
         private readonly Dictionary<string,Sprite> statsSymbols=new(StringComparer.OrdinalIgnoreCase);
         private readonly record struct Highlight(Art Art,int Count,int Id=0);
 
@@ -71,7 +74,34 @@ public sealed partial class UtilityMod
             return alternative==null ? null : statsSymbols.GetValueOrDefault(alternative);
         }
 
-        private Highlight[] Favorites(string type,Dictionary<int,int> frequencies)
+        private HashSet<int> StartingRelicPool()
+        {
+            var ids=new HashSet<int>();
+            void Add(BalancingRef<IRelicPoolEntry> reference)
+            {
+                if (reference is null || BalancingExtensions.ToEntry(reference)?.WeightedRelics is not {} entries) return;
+                foreach (var row in entries)
+                    if (row is { Weight:>0 } && row.Element is {} relic && relic.Id.SequentialId>0)
+                        ids.Add(relic.Id.SequentialId);
+            }
+            try
+            {
+                var selection=EmberBalancing.Instance.GetSingleton<IRewardSelectionSingleton>();
+                Add(selection?.BasicInitialSelectionRelicPool);
+                Add(selection?.SpecialInitialSelectionRelicPool);
+            }
+            catch (Exception ex) { mod.LoggerInstance.Warning("Reading starting relic pools: "+ex.Message); }
+            if (ids.Count==0)
+            {
+                // The demo's Starting Pool can also be resolved directly when
+                // the menu has loaded the sheets before the reward singleton.
+                try { Add(new BalancingRef<IRelicPoolEntry>(new BalancingEntryId("RelicPool",200))); }
+                catch (Exception ex) { mod.LoggerInstance.Warning("Starting Pool unavailable: "+ex.Message); }
+            }
+            return ids;
+        }
+
+        private Highlight[] Favorites(string type,Dictionary<int,int> frequencies,bool starting=false)
         {
             var results=new Highlight[4];
             int index=0;
@@ -79,7 +109,8 @@ public sealed partial class UtilityMod
             {
                 var art=Picture(type,pair.Key);
                 if (art.Entry==null) continue;
-                if (type=="Relic")
+                if (type=="Item" && art.Entry.TryCast<ItemEntry>()?.Rarity==RarityType.SingleBattleBoost) continue;
+                if (type=="Relic" && !starting)
                 {
                     var relic=art.Entry.TryCast<RelicEntry>();
                     if (relic?.Rarity is not (RarityType.Common or RarityType.Rare or RarityType.Epic or RarityType.Legendary)) continue;
@@ -105,98 +136,42 @@ public sealed partial class UtilityMod
             return default;
         }
 
-        private Highlight FavoriteGuild(Totals totals)
+        private Highlight FavoriteGuild(Totals totals,out List<Art> members)
         {
-            // One final hero appearance contributes one vote to their guild.
-            // Using the Compendium's reference keeps guild membership current.
-            var counts=new Dictionary<int,int>();
+            // Read the banner and the displayed name from the same Compendium
+            // entry. GuildEntry.Title is an internal label (e.g. "Street").
+            members=new List<Art>();
+            var heroes=EmberBalancing.Instance.GetAll<IHeroEntry>();
+            int count=heroes.Cast<Il2CppSystem.Collections.Generic.IReadOnlyCollection<IHeroEntry>>().Count;
+            var votes=new Dictionary<int,int>();
+            var roster=new List<(int Guild,int Hero)>();
             var guilds=new Dictionary<int,GuildEntry>();
-            foreach (var pair in totals.Heroes)
+            for (int i=0;i<count;i++)
             {
-                var hero=Picture("Hero",pair.Key).Entry?.TryCast<Il2CppEmber.Balancing.Sheets.Characters.Heroes.HeroEntry>();
-                if (hero==null || hero._guildID<=0 || hero.GuildRef is not {} guildRef) continue;
-                int id=guildRef.Id.SequentialId;
-                if (!guilds.ContainsKey(id))
+                var hero=heroes[i]?.TryCast<HeroEntry>();
+                if (hero==null || hero.DisabledInGame || hero._guildID<=0 || hero.GuildRef is not {} reference) continue;
+                int guildId=reference.Id.SequentialId, heroId=hero.Id.SequentialId;
+                if (!guilds.ContainsKey(guildId))
                 {
-                    var guild=BalancingExtensions.ToEntry(guildRef)?.TryCast<GuildEntry>();
+                    var guild=BalancingExtensions.ToEntry(reference)?.TryCast<GuildEntry>();
                     if (guild==null) continue;
-                    guilds[id]=guild;
+                    guilds.Add(guildId,guild);
                 }
-                Totals.Count(counts,id,pair.Value);
+                roster.Add((guildId,heroId));
+                if (totals.Heroes.TryGetValue(heroId,out int appearances))
+                    Totals.Count(votes,guildId,appearances);
             }
-            if (counts.Count==0) return default;
-            var top=counts.OrderByDescending(x=>x.Value).ThenBy(x=>x.Key).First();
+            if (votes.Count==0) return default;
+            var top=votes.OrderByDescending(x=>x.Value).ThenBy(x=>x.Key).First();
+            foreach (var row in roster)
+                if (row.Guild==top.Key) members.Add(Picture("Hero",row.Hero));
+            members.Sort((a,b)=>StringComparer.CurrentCultureIgnoreCase.Compare(a.Name,b.Name));
             var winner=guilds[top.Key];
-            return new Highlight(new Art(winner.Icon,SourceName(winner,winner.Title),entry:winner),top.Value,top.Key);
-        }
-
-        private Sprite StatsEnemySprite(Art art)
-        {
-            var model=art.Entry?.TryCast<EnemyEntry>()?.VisualConfig?.Prefab;
-            if (!model) return art.Icon;
-            int key=model.GetInstanceID();
-            if (statsEnemies.TryGetValue(key,out var cached)) return cached;
-            try
-            {
-                var texture=Playground.Editor.RenderModel(model,320);
-                if (texture)
-                {
-                    var sprite=Sprite.Create(texture,new Rect(0,0,texture.width,texture.height),new Vector2(.5f,.5f));
-                    if (sprite) return statsEnemies[key]=sprite;
-                    Object.Destroy(texture);
-                }
-            }
-            catch (Exception ex) { mod.LoggerInstance.Warning("Stats enemy preview: "+ex.Message); }
-            return art.Icon;
-        }
-
-        private Highlight[] EnemyHighlights(Totals totals)
-        {
-            // Old logs sometimes only know the stage. Resolve each unique stage once
-            // on the game thread, weighting each placement by the number of wins.
-            // A Mushroom Archer on two floors can have different balancing IDs.
-            var counts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
-            var artByName=new Dictionary<string,Art>(StringComparer.OrdinalIgnoreCase);
-            void Add(MatchArchive.Fight fight,int amount,Dictionary<string,int> deaths=null)
-            {
-                var seen=deaths==null?null:new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var art in Enemies(fight))
-                {
-                    var entry=art.Entry?.TryCast<EnemyEntry>();
-                    if (entry==null) continue;
-                    string name=entry.NameLocaKey?.EnglishText;
-                    if (string.IsNullOrWhiteSpace(name)) name=art.Name;
-                    int n=amount;
-                    // The old log lists heroes and monsters together. Only
-                    // use names belonging to this formation, once per type.
-                    if (deaths!=null && (!seen.Add(name) ||
-                        (!deaths.TryGetValue(name,out n) && !deaths.TryGetValue(art.Name,out n)))) continue;
-                    Totals.Count(counts,name,n);
-                    artByName[name]=art;
-                }
-            }
-            foreach (var stage in totals.Stages) Add(new MatchArchive.Fight { Stage=stage.Key },stage.Value);
-            foreach (var stage in totals.StageDeaths) Add(new MatchArchive.Fight { Stage=stage.Key },0,stage.Value);
-            foreach (var killed in totals.Enemies)
-            {
-                var pair=killed.Key.Split(':');
-                if (pair.Length==2 && int.TryParse(pair[1],out int id))
-                    Add(new MatchArchive.Fight { EnemyPrefix=pair[0],Enemies=new[]{id} },killed.Value);
-            }
-            var results=new Highlight[4];
-            int next=1;
-            foreach (var pair in counts.OrderByDescending(x=>x.Value).ThenBy(x=>x.Key,StringComparer.Ordinal))
-            {
-                var art=artByName[pair.Key];
-                bool dragon=pair.Key.Contains("dragon",StringComparison.OrdinalIgnoreCase) ||
-                    (art.Entry?.TryCast<EnemyEntry>()?.VisualConfig?.Prefab?.name?.Contains("dragon",StringComparison.OrdinalIgnoreCase)??false);
-                var result=new Highlight(art,pair.Value);
-                if (dragon && results[0].Count==0) results[0]=result;
-                // The sidebar is the overall enemy leaderboard, including bosses.
-                if (next<results.Length) results[next++]=result;
-                if (results[0].Count>0 && next==results.Length) break;
-            }
-            return results;
+            string name=null;
+            try { name=winner.NameLocaKey?.LocalizedString?.GetLocalizedString(); }
+            catch (Exception ex) { mod.LoggerInstance.Warning("Guild name localization unavailable: "+ex.Message); }
+            if (string.IsNullOrWhiteSpace(name)) name=winner.NameLocaKey?.EnglishText;
+            return new Highlight(new Art(winner.Icon,name,entry:winner),top.Value,top.Key);
         }
     }
 }

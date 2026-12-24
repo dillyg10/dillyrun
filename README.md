@@ -52,15 +52,17 @@ In **Red Rift**, you can win a fight and still lose the run by failing a require
 
 ### Guildrun Wrapped
 
-Open **Match History → Stats** to see which heroes made your final lineup most often, which B-rank specializations you picked for them, and which dragon you beat the most. **Share** copies the card to your clipboard on Windows so you can paste it straight into Discord.
+Open **Match History → Stats** to compare the heroes and relics you start with to the ones you finish with. See your top four picks in each category and your favorite B-rank specializations. **Share** copies the card to your clipboard on Windows so you can paste it straight into Discord.
 
-![Guildrun Wrapped showing favorite heroes and specializations, run records, items, relics, defeated enemies, and lifetime totals](docs/images/guildrun-wrapped.png)
+![Guildrun Wrapped in v1.5 showing favorite heroes and specializations, run records, items, relics, and lifetime totals](docs/images/guildrun-wrapped.png)
 
-- **Explore your builds.** Hover a hero, specialization, item, relic, or enemy for its in-game tooltip. Hover **Most played guild** to see the portraits of everyone in that guild.
+- **Explore your builds.** Hover a hero, specialization, item, or relic for its in-game tooltip. Your most played guild appears alongside its members. Hover the guild banner to read its Compendium entry.
 - **Compare difficulties.** Hover **Games played** or **Wins** for the Red Rift, SSS, and Other totals. Beating the dragon counts as a campaign win even if you lose on an Endless floor.
-- **Check your records.** See your longest weekly Red Rift streak from your Guildrun profile, your longest win streak across weeks, your highest Endless floor, and your total Rushes, Stalls, and shards generated.
+- **Check your records.** See your longest weekly Red Rift streak from your Guildrun profile, your longest win streak across weeks, and your highest Endless floor. Rushes, shards generated, and Stalls each show your lifetime total and your best single run.
 
-Stats includes completed runs imported from older logs. Each hero and equipped item counts once per run across your final party and reserve, even if you equipped multiple copies. Relic rankings use the Common, Rare, Epic, and Legendary relics you finished with. DillyRun saves a local index so reopening Stats doesn’t require reading every fight again.
+Stats includes completed runs imported from older logs. Starting picks come from Act 1, Fight 1. If that fight is missing, the run still counts toward your other stats.
+
+Each hero and equipped item counts once per run across your final party and reserve, even if you equipped multiple copies. Item rankings exclude Rift Seal and temporary crystals. **Most played relic** counts Common, Rare, Epic, and Legendary relics you finished with. DillyRun saves a local index so reopening Stats doesn’t require reading every fight again.
 
 ### Find a build
 

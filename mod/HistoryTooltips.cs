@@ -59,7 +59,6 @@ public sealed partial class UtilityMod
                 if (view) view.gameObject.SetActive(false);
                 if (portraitCard) portraitCard.gameObject.SetActive(false);
                 if (choicesCard) choicesCard.gameObject.SetActive(false);
-                if (guildCard) guildCard.gameObject.SetActive(false);
                 if (breakdownCard) breakdownCard.gameObject.SetActive(false);
                 if (hit==null) return false;
                 try
@@ -76,12 +75,6 @@ public sealed partial class UtilityMod
                             !ambiguous.TryGetValue(hit.Hero,out var choices) || choices.Length==0) return false;
                         ShowChoices(hit.Hero,choices);
                         PositionPreview(choicesCard,point);
-                        return true;
-                    }
-                    if (hit.Art.Entry is GuildEntry guild)
-                    {
-                        ShowGuild(hit.Art,guild.Id.SequentialId);
-                        PositionPreview(guildCard,point);
                         return true;
                     }
                     if (hit.Art.Entry is HeroEntry or EnemyEntry)
@@ -128,7 +121,6 @@ public sealed partial class UtilityMod
                 catch (Exception ex)
                 {
                     if (breakdownCard) breakdownCard.gameObject.SetActive(false);
-                    if (guildCard) guildCard.gameObject.SetActive(false);
                     if (choicesCard) choicesCard.gameObject.SetActive(false);
                     if (portraitCard) portraitCard.gameObject.SetActive(false);
                     if (view) view.gameObject.SetActive(false);
@@ -139,7 +131,6 @@ public sealed partial class UtilityMod
                 finally { renderingHistoryTip=null; }
             }
             if (breakdownCard && breakdownCard.gameObject.activeSelf) { PositionPreview(breakdownCard,point); return true; }
-            if (guildCard && guildCard.gameObject.activeSelf) { PositionPreview(guildCard,point); return true; }
             if (choicesCard && choicesCard.gameObject.activeSelf) { PositionPreview(choicesCard,point); return true; }
             if (portraitCard && portraitCard.gameObject.activeSelf) { PositionPreview(portraitCard,point); return true; }
             if (!view || !view.gameObject.activeSelf) return false;
@@ -200,6 +191,13 @@ public sealed partial class UtilityMod
             string tracking=null, abilityInfo=null;
             Dictionary<string,decimal> custom=hero?.Data;
             var config=controller._tooltipConfig;
+            if (art.Entry is GuildEntry guild)
+            {
+                var source=new SimpleTooltipSource();
+                source.SetData(art.Name,guild.Tagline?.GetLocalizedString(),guild.Description?.GetLocalizedString());
+                source.PopulateView(view,config,parser);
+                return;
+            }
             if (art.Entry is ItemEntry item)
             {
                 var source=new ItemEntryTooltipSource();
