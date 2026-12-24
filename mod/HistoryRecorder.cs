@@ -77,13 +77,19 @@ public sealed partial class UtilityMod
         recordingFight=null;
         pendingScreen=Outcome.Unknown;
         var session=service._runSessionDataReader;
-        if (session==null || session.IsDebugSession || session.HasDebugReplayJson || session.IsEndlessMode ||
+        if (session==null || session.IsDebugSession || session.HasDebugReplayJson ||
             config.HeroDtos==null || config.HeroDtos.Length==0) return;
-        var save=service._runSessionService._gameRunPersistenceService;
-        var id=Guid.Parse(HistoryId(session.RunId));
-        if (recordedRun?.RecordingId!=id.ToString("N") || recordedRun.Result!=Outcome.Unknown)
+        if (session.IsEndlessMode)
         {
-            recordedRun=historyArchive.Resume(id,session.RunSeed.CurrentValue,
+            // Endless follows a campaign victory. Track the floor independently
+            // so neither a retry nor a loss can change the campaign's result.
+            historyArchive.NoteEndlessFloor(1+(int)session.CurrentEndlessFloor.CurrentValue);
+            return;
+        }
+        var save=service._runSessionService._gameRunPersistenceService;
+        if (!RecordingMatches(session))
+        {
+            recordedRun=historyArchive.Resume(Guid.Parse(HistoryId(session.RunId)),session.RunSeed.CurrentValue,
                 DateTime.Now.AddSeconds(-PlayedSeconds(save)));
         }
         if (recordedRun==null) return;
@@ -361,6 +367,37 @@ public sealed partial class UtilityMod
             if (frame!=null)
             {
                 fight.Elapsed=TimeSpan.FromSeconds(frame.TimeSinceStart.AsDouble).Ticks;
+                try
+                {
+                    var stats=frame.Stats;
+                    long dealt=0,taken=0;
+                    foreach (var hero in fight.Party.Concat(fight.Reserve))
+                    {
+                        var entity=new EntityId(new Il2CppSystem.Guid(hero.Entity));
+                        dealt+=stats.GetTotalDamageDealt(entity);
+                        taken+=stats.GetTotalDamageTaken(entity);
+                    }
+                    foreach (var pair in stats._directDamageDealtPerRelic) dealt+=pair.Value;
+                    foreach (var pair in stats._statusStacksDamageDealtPerRelic) dealt+=pair.Value;
+                    fight.DamageDealt=dealt;
+                    fight.DamageTaken=taken;
+                }
+                catch (Exception ex) { LoggerInstance.Warning($"History damage unavailable: {ex.Message}"); }
+                if (fight.HasEnemyList && fight.EnemyEntities?.Length==fight.Enemies.Length)
+                {
+                    try
+                    {
+                        var defeated=new List<int>();
+                        for (int i=0;i<fight.Enemies.Length;i++)
+                        {
+                            var id=new EntityId(new Il2CppSystem.Guid(fight.EnemyEntities[i]));
+                            if (frame.TryGetEntity(id,out var enemy) ? !enemy.IsAlive() : fight.Result==Outcome.Victory)
+                                defeated.Add(fight.Enemies[i]);
+                        }
+                        fight.DefeatedEnemies=defeated.ToArray();
+                    }
+                    catch (Exception ex) { LoggerInstance.Warning($"History enemy results unavailable: {ex.Message}"); }
+                }
                 foreach (var id in service.GetDeadHeroIds(frame))
                 {
                     var key=HistoryId(id.Guid);

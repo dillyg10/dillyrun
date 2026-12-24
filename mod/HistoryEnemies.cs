@@ -153,6 +153,9 @@ public sealed partial class UtilityMod
 
         internal void ReleasePictures()
         {
+            foreach (var image in statsEnemies.Values)
+                if (image) { Object.Destroy(image.texture); Object.Destroy(image); }
+            statsEnemies.Clear();
             foreach (var icon in enemyPictures.Values)
                 if (icon) { Object.Destroy(icon.texture); Object.Destroy(icon); }
             enemyPictures.Clear();

@@ -5,8 +5,13 @@
     <NoWarn>$(NoWarn);CS0649</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../mod/DillyRunRelease.cs" />
     <Compile Include="../mod/MatchArchive.cs" />
     <Compile Include="../mod/HistoryRecording.cs" />
+    <Compile Include="../mod/HistoryStats.cs" />
+    <Compile Include="../mod/KeywordTotals.cs" />
+    <Compile Include="../mod/StatsBitmap.cs" />
+    <EmbeddedResource Include="../mod/Assets/ShareCredit.bgra.gz" LogicalName="Dillyrun.ShareCredit.bgra.gz" />
     <Compile Include="../mod/HistoryEncounters.cs" />
     <Compile Include="../mod/HistoryChoices.cs" />
     <Compile Include="../mod/HistorySearch.cs" />

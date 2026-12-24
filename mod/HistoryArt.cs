@@ -164,7 +164,10 @@ public sealed partial class UtilityMod
                     var item=BalancingExtensions.ToEntry(new BalancingRef<IItemEntry>(
                         new BalancingEntryId("tem",id)))?.TryCast<ItemEntry>();
                     if (item==null) return default;
-                    return new Art(item.Icon,SourceName(item,item.Title),FrameAt(itemFrames,(int)item.Rarity),item);
+                    // ItemVisuals stores Common at slot zero. RarityType reserves
+                    // zero for None and has additional values beyond the array.
+                    int slot=itemFrames?.Length>0 ? Math.Clamp((int)item.Rarity-1,0,itemFrames.Length-1) : -1;
+                    return new Art(item.Icon,SourceName(item,item.Title),FrameAt(itemFrames,slot),item);
                 case "Relic":
                     var relic=BalancingExtensions.ToEntry(new BalancingRef<IRelicEntry>(
                         new BalancingEntryId("Relic",id)))?.TryCast<RelicEntry>();

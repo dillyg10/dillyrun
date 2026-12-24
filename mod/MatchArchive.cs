@@ -73,6 +73,9 @@ internal sealed partial class MatchArchive
         public int[] EnemyCells;
         // Same indices as Enemies and EnemyCells, not necessarily stage spawn order.
         public string[] EnemyEntities;
+        // Null identifies a battle recorded before detailed contribution tracking.
+        public int[] DefeatedEnemies;
+        public long? DamageDealt, DamageTaken;
         public int Balance=-1;
         // Missing in older histories. A spent rewind and a zero bank are both valid snapshots.
         public bool? RewindActive;

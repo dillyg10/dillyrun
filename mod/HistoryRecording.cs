@@ -57,6 +57,7 @@ internal sealed partial class MatchArchive
     private readonly MatchArchive legacy;
     private readonly long installedAt=DateTime.Now.Ticks;
     private volatile string[] completed;
+    private string[] completedStamps;
     private string PendingFile => Path.Combine(directory,"pending.json.gz");
     private string CompletedFile(Guid id) => Path.Combine(directory,id.ToString("N")+".json.gz");
 
@@ -112,9 +113,11 @@ internal sealed partial class MatchArchive
         var files=new DirectoryInfo(directory).GetFiles("*.json.gz")
             .Where(f=>Guid.TryParseExact(f.Name.Split('.')[0],"N",out _))
             .OrderByDescending(f=>f.LastWriteTimeUtc).ThenBy(f=>f.Name,StringComparer.Ordinal)
-            .Select(f=>f.FullName).ToArray();
-        if (firstPage!=null && files.SequenceEqual(completed)) return firstPage;
-        completed=files;
+            .ToArray();
+        var stamps=files.Select(StatsStamp).ToArray();
+        if (firstPage!=null && completedStamps!=null && stamps.SequenceEqual(completedStamps)) return firstPage;
+        completed=files.Select(f=>f.FullName).ToArray();
+        completedStamps=stamps;
         return firstPage=RecordedPage(0,cancel);
     }
 

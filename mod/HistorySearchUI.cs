@@ -87,9 +87,9 @@ public sealed partial class UtilityMod
 
         private void BuildSearch()
         {
-            searchBox=InputBox(panel,"Search runs   •   use , to separate terms",354,22,478,48);
-            Control(panel,"Clear search","×",837,22,44,48,()=>searchBox.text="",24);
-            advancedLabel=Control(panel,"Advanced search","ADVANCED SEARCH  +",896,22,253,48,
+            searchBox=InputBox(historyToolbar,"Search runs   •   use , to separate terms",402,22,430,48);
+            Control(historyToolbar,"Clear search","×",837,22,44,48,()=>searchBox.text="",24);
+            advancedLabel=Control(historyToolbar,"Advanced search","ADVANCED SEARCH  +",896,22,253,48,
                 ToggleAdvanced,20).GetComponentInChildren<TextMeshProUGUI>(true);
             filterBar=Box(panel,"Advanced filters",36,91,1688,50);
             Control(filterBar,"Add filter","+  ADD FILTER",0,2,177,44,OpenTypes);
@@ -166,6 +166,14 @@ public sealed partial class UtilityMod
             namesPending=null;
             appliedQuery=null;
             indexing=null;
+            searchRequested=false;
+        }
+
+        private bool searchRequested;
+        private void EnsureSearchIndex()
+        {
+            if (searchRequested || search!=null || page==null) return;
+            searchRequested=true;
             var first=page;
             var snapshot=new Dictionary<int,HistoryChoices.Option[]>();
             foreach (int id in first.HeroIds??Array.Empty<int>()) snapshot[id]=OptionsFor(id);
@@ -192,6 +200,7 @@ public sealed partial class UtilityMod
         private string pendingQuery="";
         private void UpdateSearch()
         {
+            if (advancedOpen || filters.Count>0 || !string.IsNullOrWhiteSpace(searchBox.text)) EnsureSearchIndex();
             if (indexing!=null && indexing.IsCompleted)
             {
                 var task=indexing;

@@ -218,9 +218,9 @@ internal sealed partial class Editor
         }
     }
 
-    private static Texture2D RenderModel(GameObject prefab)
+    internal static Texture2D RenderModel(GameObject prefab,int size=160)
     {
-        const int layer=30, size=160;
+        const int layer=30;
         var previous=RenderTexture.active;
         var studio=new GameObject("Sandbox formation preview");
         studio.hideFlags=HideFlags.HideAndDontSave;

@@ -23,6 +23,9 @@ public sealed partial class UtilityMod
     private void SetupWarningOptions()
     {
         var prefs = MelonPreferences.CreateCategory("DillyRun");
+        checkForUpdates = prefs.CreateEntry("CheckForUpdates", true);
+        skippedRelease = prefs.CreateEntry("SkippedRelease", "");
+        Patch(typeof(Il2CppEmber.Scopes.MainMenu.UI.MainMenuUIController), "OnStart", nameof(UpdateMenuReady));
         warnSeal = prefs.CreateEntry("RiftSeal", true);
         warnItems = prefs.CreateEntry("ItemPlacement", true);
         warnAbilities = prefs.CreateEntry("AbilityPlacement", true);
@@ -141,7 +144,7 @@ public sealed partial class UtilityMod
         var tabs = view._toggleTabs;
         int index = tabs.Length;
         var skin = tabs[index-1].Toggle;
-        var page = CreateRect("DillyRun warnings",settings._settingsUIRoot.transform);
+        var page = CreateRect("DillyRun settings",settings._settingsUIRoot.transform);
         page.AddComponent<LayoutElement>().ignoreLayout = true;
         Stretch(page.GetComponent<RectTransform>());
         page.SetActive(false);
@@ -207,18 +210,24 @@ public sealed partial class UtilityMod
             label.text = text;
             return label;
         }
-        Label("Fight warnings",.28f,.83f,24);
-        Label("Shop warnings",.28f,.48f,24);
-        var entries = new[]{warnSeal,warnItems,warnAbilities,warnRewind,warnAuctionFreeze,warnKeyFragment};
-        string[] titles = {"Rift seal","Item placement","Ability placement","Emergency rewind",
-            "Auction House Freeze","Key Fragment"};
-        for (int i=0;i<entries.Length;i++)
+        Label("General",.28f,.83f,24);
+        Option(checkForUpdates,"Check for dillyrun updates",.77f);
+        Label("Fight warnings",.28f,.68f,24);
+        Option(warnSeal,"Rift seal",.62f);
+        Option(warnItems,"Item placement",.56f);
+        Option(warnAbilities,"Ability placement",.50f);
+        Option(warnRewind,"Emergency rewind",.44f);
+        Label("Shop warnings",.28f,.35f,24);
+        Option(warnAuctionFreeze,"Auction House Freeze",.29f);
+        Option(warnKeyFragment,"Key Fragment",.23f);
+        Label($"DillyRun v{Info.Version}",.28f,.1f,18);
+        warningPage = page;
+
+        void Option(MelonPreferences_Entry<bool> option,string title,float y)
         {
-            var option = entries[i];
-            float y = i < 4 ? .76f-i*.06f : .41f-(i-4)*.06f;
-            Label(titles[i],.28f,y,20);
+            Label(title,.28f,y,20);
             var status = Label(option.Value ? "On" : "Off",.528f,y,20);
-            var box = CreateRect(titles[i],page.transform).GetComponent<RectTransform>();
+            var box = CreateRect(title,page.transform).GetComponent<RectTransform>();
             box.anchorMin = box.anchorMax = new Vector2(.51f,y);
             box.sizeDelta = new Vector2(36,36);
             Paint(box,new Color(.05f,.18f,.16f));
@@ -232,12 +241,14 @@ public sealed partial class UtilityMod
             toggle.onValueChanged.AddListener((UnityAction<bool>)(Action<bool>)(on => {
                 option.Value = on;
                 status.text = on ? "On" : "Off";
-                formationHash = null;
-                nextFormationCheck = 0;
+                if (option == checkForUpdates) ResetUpdateCheck();
+                else
+                {
+                    formationHash = null;
+                    nextFormationCheck = 0;
+                }
                 option.Category.SaveToFile(false);
             }));
         }
-        Label($"DillyRun v{Info.Version}",.28f,.1f,18);
-        warningPage = page;
     }
 }

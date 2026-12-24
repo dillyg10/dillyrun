@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using Il2CppEmber.Balancing;
 using RankChoice=Il2CppEmber.Scopes.GameRun.UI.RankModifiers.RankModifierChoiceView;
 using SpecializationChoice=Il2CppEmber.Scopes.GameRun.UI.HeroSpecializations.SpecializationChoiceView;
 using Compendium=Il2CppEmber.Scopes.Application.Compendium;
@@ -326,15 +327,19 @@ public sealed partial class UtilityMod
             instance?.upgradeCounts.Add(watch);
             return;
         }
-        // A trigger total can be confined to the expanded tooltip. Prefer a
-        // shared label, otherwise annotate each mutually exclusive version.
-        if(!itemTooltip && Priority(description)>Priority(target)) target=description;
-        bool conditionalItem=itemTooltip && !counter && target.GetComponentInParent<ConditionalBonusView>();
-        string spacing=conditionalItem ? "\n\n" : "\n";
-        string Append(string text)=>StripActiveCounts(text).TrimEnd('\r','\n')+spacing+counts;
-        target.text=Append(target.text);
+        // A trigger total can be confined to the expanded tooltip, including on
+        // items. Prefer a shared label, otherwise annotate both exclusive views.
+        if(Priority(description)>Priority(target)) target=description;
+        void Append(TMP_Text label)
+        {
+            bool conditionalItem=itemTooltip && label!=counter && label!=detailCounter &&
+                label.GetComponentInParent<ConditionalBonusView>();
+            string spacing=conditionalItem ? "\n\n" : "\n";
+            label.text=StripActiveCounts(label.text).TrimEnd('\r','\n')+spacing+counts;
+        }
+        Append(target);
         var detail=detailCounter?detailCounter:detailDescription;
-        if(!itemTooltip && Priority(target)==1 && detail) detail.text=Append(detail.text);
+        if(Priority(target)==1 && detail) Append(detail);
         if(tooltip && hintRow && !divider)
         {
             int previous=root.childCount;
@@ -345,10 +350,11 @@ public sealed partial class UtilityMod
 
     private sealed class KeywordTally
     {
-        internal int r,s;
+        private readonly KeywordTotals totals=new();
+        internal int Rush=>totals.Rush;
+        internal int Stall=>totals.Stall;
         internal void Count(Effects effects,bool hasRush=false,bool hasStall=false,bool reserve=false,bool backup=false)
         {
-            int regularRush = 0, regularStall = 0, backupRush = 0, backupStall = 0;
             if (effects != null)
             {
                 foreach (var effect in effects)
@@ -357,67 +363,58 @@ public sealed partial class UtilityMod
                     var keyword = effect.Keyword;
                     if (keyword != EffectKeywordType.Rush && keyword != EffectKeywordType.Stall) continue;
                     bool reserveOnly = effect.TryCast<ReserveOnlyModularEffect>() is not null;
-                    if (keyword == EffectKeywordType.Rush)
-                    {
-                        if (reserveOnly) backupRush++;
-                        else regularRush++;
-                    }
-                    else if (reserveOnly) backupStall++;
-                    else regularStall++;
+                    if (keyword==EffectKeywordType.Rush) totals.AddRush(reserveOnly);
+                    else totals.AddStall(reserveOnly,effect.StallDuration.RawValue);
                 }
             }
-            // A Backup tag can describe the whole ability. Explicit Backup Only
-            // effects replace the field portion for that keyword in reserve.
-            if (reserve)
-            {
-                r += backupRush > 0 ? backupRush : backup ? regularRush : 0;
-                s += backupStall > 0 ? backupStall : backup ? regularStall : 0;
-            }
-            else
-            {
-                r += Math.Max(regularRush, hasRush ? 1 : 0);
-                s += Math.Max(regularStall, hasStall ? 1 : 0);
-            }
+            totals.FinishSource(reserve,backup,hasRush,hasStall);
         }
     }
 
     private static void CountPartyKeywords(out int rush,out int stall)
     {
+        rush=stall=0;
+        // The game pools HUD slots and tooltips. Use the panel only to reach
+        // the registry, which has one record per hero regardless of UI state.
+        var panel=UnityEngine.Object.FindObjectOfType<BottomHeroPanelUIController>()
+            ?? UnityEngine.Object.FindObjectOfType<BottomHeroPanelUIController>(true);
+        var reader=panel?panel._gameRegistryReader:null;
+        if (reader?.Data is not {} data) return;
         var tally=new KeywordTally();
-        foreach(var slot in UnityEngine.Object.FindObjectsOfType<BottomHeroView>(true))
+        foreach(var hero in data.Heroes.Values)
         {
-            if(slot.IsEmpty) continue;
-            bool reserve = slot.IsReserveSlot;
-            foreach(var item in slot._itemSlotViews)
-                if(item && item._activeSlotParent && item._activeSlotParent.activeSelf)
-                    tally.Count(item._itemTooltipSource?._itemEntry?.TryCast<Sheets.Items.ItemEntry>()?.GetAllEffects(),reserve:reserve);
-            if(!slot._abilitiesView) continue;
-            foreach(var view in slot._abilitiesView._abilities)
+            if (hero==null) continue;
+            bool reserve=reader.IsHeroInReserve(hero.HeroId);
+            if (!reserve)
             {
-                if(!view || !view.gameObject.activeSelf) continue;
-                var source=view._abilityTooltipSource;
-                var active=source?._activeAbilityEntry?.TryCast<Sheets.Abilities.ActiveAbilities.ActiveAbilityEntry>();
-                if(active is not null)
-                {
-                    tally.Count(active.GetAllEffects(),!reserve && active.RushDuration.RawValue>0,
-                        !reserve && active.StallDuration.RawValue>0,reserve);
-                }
-                else
-                {
-                    var passive = source?._passiveAbilityEntry?.TryCast<Sheets.Abilities.PassiveAbilities.PassiveAbilityEntry>();
-                    var modifier = source?._rankModifierEntry?.TryCast<Sheets.RankModifiers.RankModifierEntry>();
-                    bool backup = false;
-                    if (reserve && modifier?._tags != null)
-                        foreach (var tag in modifier._tags)
-                            backup |= string.Equals(tag,"Backup",StringComparison.OrdinalIgnoreCase);
-                    tally.Count(passive?.GetAllEffects() ?? modifier?.GetAllEffects(),reserve:reserve,backup:backup);
-                }
+                foreach (var item in data.Items.Values)
+                    if (item!=null && hero.IsItemEquipped(item.Id))
+                        tally.Count(item.ItemEntry?.TryCast<Sheets.Items.ItemEntry>()?.GetAllEffects());
+
+                if (hero.HasActiveAbility && hero.ActiveAbility is {} reference &&
+                    BalancingExtensions.ToEntry(reference)?.TryCast<Sheets.Abilities.ActiveAbilities.ActiveAbilityEntry>() is {} active)
+                    tally.Count(active.GetAllEffects(),active.RushDuration.RawValue>0,active.StallDuration.RawValue>0);
+            }
+
+            if (hero._passiveAbilities is {} passives)
+                foreach (var passive in passives)
+                    // BalancingRef's overloaded != dereferences the null operand.
+                    if (passive is not null)
+                        tally.Count(BalancingExtensions.ToEntry(passive)?.TryCast<Sheets.Abilities.PassiveAbilities.PassiveAbilityEntry>()?.GetAllEffects(),
+                            reserve:reserve);
+            foreach (var (_,modifier) in PlacementModifiers(hero))
+            {
+                if (modifier==null) continue;
+                bool backup=false;
+                if (reserve && modifier._tags!=null)
+                    foreach (var tag in modifier._tags)
+                        backup|=string.Equals(tag,"Backup",StringComparison.OrdinalIgnoreCase);
+                tally.Count(modifier.GetAllEffects(),reserve:reserve,backup:backup);
             }
         }
-        var relics=UnityEngine.Object.FindObjectOfType<RelicUIController>(true);
-        if(relics && relics._relicViews!=null)
-            foreach(var pair in relics._relicViews)
-                if(pair.Value) tally.Count(pair.Value._relicInstanceTooltipSource?._relicEntry?.TryCast<Sheets.Relics.RelicEntry>()?.GetAllEffects());
-        rush=tally.r; stall=tally.s;
+        if (reader._playerReader?.Data?.ActiveRelics is {} relics)
+            foreach (var relic in relics.Values)
+                if (relic!=null) tally.Count(relic.RelicEntry?.TryCast<Sheets.Relics.RelicEntry>()?.GetAllEffects());
+        rush=tally.Rush; stall=tally.Stall;
     }
 }

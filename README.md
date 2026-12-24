@@ -4,11 +4,11 @@
 
 DillyRun lets you try builds in the Playground, revisit past runs in Match History, and see what happened in a fight. It also helps you catch missed bonuses before combat and decide when to reroll or freeze the shop. Built for **Guildrun Demo 0.5.14** on Windows with **MelonLoader 0.7.3**.
 
-[Playground](#playground) · [Match History](#match-history) · [Post-combat](#improved-post-combat) · [Fight warnings](#fight-warnings) · [Shop](#improved-shop) · [Installation](#download-and-install) · [Changelog](CHANGELOG.md)
+[Playground](#playground) · [Match History](#match-history) · [Guildrun Wrapped](#guildrun-wrapped) · [Post-combat](#improved-post-combat) · [Fight warnings](#fight-warnings) · [Shop](#improved-shop) · [Installation](#download-and-install) · [Changelog](CHANGELOG.md)
 
-<a href="https://www.youtube.com/watch?v=vDnVbcdRzsI"><img src="https://i.ytimg.com/vi/vDnVbcdRzsI/maxresdefault.jpg" alt="Watch DillyRun’s Fight Replay, Pity Tracker, and Auction House tracker in action on YouTube" width="640"></a>
+<a href="https://www.youtube.com/watch?v=0wbKUWzrnh8"><img src="https://i.ytimg.com/vi/0wbKUWzrnh8/maxresdefault.jpg" alt="Watch the DillyRun overview on YouTube" width="640"></a>
 
-[▶ Watch the DillyRun overview on YouTube](https://www.youtube.com/watch?v=vDnVbcdRzsI)
+[▶ Watch the DillyRun overview on YouTube](https://www.youtube.com/watch?v=0wbKUWzrnh8)
 
 ## Playground
 
@@ -49,6 +49,18 @@ Open **Match History** from the main menu or the Escape menu. **Runs from before
 In **Red Rift**, you can win a fight and still lose the run by failing a requirement. Match History shows both results separately. It also corrects older entries automatically when the saved data confirms a loss.
 
 ![Match History with final party and reserve lineups, upgrades, items, relics, and run counters](docs/images/match-history.png)
+
+### Guildrun Wrapped
+
+Open **Match History → Stats** to see which heroes made your final lineup most often, which B-rank specializations you picked for them, and which dragon you beat the most. **Share** copies the card to your clipboard on Windows so you can paste it straight into Discord.
+
+![Guildrun Wrapped showing favorite heroes and specializations, run records, items, relics, defeated enemies, and lifetime totals](docs/images/guildrun-wrapped.png)
+
+- **Explore your builds.** Hover a hero, specialization, item, relic, or enemy for its in-game tooltip. Hover **Most played guild** to see the portraits of everyone in that guild.
+- **Compare difficulties.** Hover **Games played** or **Wins** for the Red Rift, SSS, and Other totals. Beating the dragon counts as a campaign win even if you lose on an Endless floor.
+- **Check your records.** See your longest weekly Red Rift streak from your Guildrun profile, your longest win streak across weeks, your highest Endless floor, and your total Rushes, Stalls, and shards generated.
+
+Stats includes completed runs imported from older logs. Each hero and equipped item counts once per run across your final party and reserve, even if you equipped multiple copies. Relic rankings use the Common, Rare, Epic, and Legendary relics you finished with. DillyRun saves a local index so reopening Stats doesn’t require reading every fight again.
 
 ### Find a build
 
@@ -149,6 +161,12 @@ These counts also appear on relevant upgrade choices and Compendium cards. Press
 4. Launch the game through Steam. Allow time for MelonLoader to finish setup on first launch. Complete a fresh fight to use Replay.
 
 To uninstall dillyrun, close the game and remove Mods/dillyrun.dll.
+
+### Update notifications
+
+DillyRun checks GitHub for the latest public release when you reach the main menu. If an update is available, a notice above the wishlist links to that version's release notes and downloads. **Skip this version** dismisses the notice until a newer release comes out, even after restarting the game.
+
+Checks are on by default and run at most once an hour during a session. Turn them off under **Settings → DillyRun → General → Check for dillyrun updates**. You choose when to download and install an update.
 
 ### Linux (Steam Proton)
 

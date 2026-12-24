@@ -45,7 +45,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.4.4", "dillyg10")]
+[assembly: MelonInfo(typeof(Dillyrun.UtilityMod), "dillyrun", "1.5.0", "dillyg10")]
 [assembly: MelonGame("Leyline", "Guildrun")]
 
 namespace Dillyrun;
@@ -765,6 +765,7 @@ public sealed partial class UtilityMod : MelonMod
 
     public override void OnDeinitializeMelon()
     {
+        ResetUpdateCheck();
         Playground.Host.Shutdown();
         historyReturn=null;
         mainHistoryButton=null;
@@ -2302,6 +2303,7 @@ public sealed partial class UtilityMod : MelonMod
     {
         Playground.Host.Tick();
         if (UpdateHistory()) return;
+        TickUpdateNotice();
         UpdatePreviousRecap();
         UpdateStatsHover();
         CheckVisibleAuction();

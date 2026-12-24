@@ -145,18 +145,24 @@ public sealed partial class UtilityMod
 
         private static string KeywordName(Match m)=>" "+StatName(m.Groups[1].Value)+" ";
 
-        private HistoryHit CatalogHit(Entry entry)
+        private HistoryHit CatalogHit(Entry entry) => CatalogHit(catalogArt[entry.Key],
+            entry.Key.Kind==Kind.Difficulty ? DifficultyHint(entry.Key.Id) : entry.Name,
+            entry.Owner,entry.Key.Kind==Kind.Upgrade ? 3 : 2);
+
+        // The picker and the Stats overview describe a game entry without
+        // borrowing equipment, quest progress or counters from a specific run.
+        private static HistoryHit CatalogHit(Art art,string caption,int owner,int rank=2)
         {
-            var art=catalogArt[entry.Key];
-            var hero=new MatchArchive.Hero{Id=entry.Owner,Rank=entry.Key.Kind==Kind.Upgrade ? 3 : 2,
+            var hero=new MatchArchive.Hero{Id=owner,Rank=rank,
                 Classes=Array.Empty<int>(),Items=Array.Empty<int>(),Modifiers=Array.Empty<int>()};
             if (art.Entry is HeroEntry h)
             {
+                hero.Id=h.Id.SequentialId;
                 hero.Rank=1;
                 hero.Classes=h._class2ID>0 ? new[]{h._class1ID,h._class2ID} : new[]{h._class1ID};
                 hero.Active=h.StartWithActiveAbility ? h._activeAbilityID : 0;
             }
-            return new HistoryHit{Art=art,Caption=entry.Key.Kind==Kind.Difficulty ? DifficultyHint(entry.Key.Id) : entry.Name,
+            return new HistoryHit{Art=art,Caption=caption,
                 Hero=hero,Catalog=true,Slot=-1,Fight=new MatchArchive.Fight()};
         }
 

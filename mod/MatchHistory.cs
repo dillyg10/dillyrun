@@ -281,8 +281,8 @@ public sealed partial class UtilityMod
             panel.sizeDelta=new Vector2(1760,970);
             Paint(panel,new Color(.056f,.077f,.077f,.995f));
             Border(panel,Rule,2);
-            Text(panel,"MATCH HISTORY",38,18,302,58,34,Ivory);
-            count=Text(panel,"",1160,23,348,50,19,Muted,TextAlignmentOptions.MidlineRight);
+            BuildStatsTabs();
+            count=Text(historyToolbar,"",1160,23,348,50,19,Muted,TextAlignmentOptions.MidlineRight);
             var close=HistoryButton(Box(panel,"Close",1534,22,188,48),font,"CLOSE   ×");
             close.onClick.AddListener((UnityAction)(Action)mod.CloseHistory);
             header=Box(panel,"Columns",0,0,1760,138);
@@ -385,6 +385,7 @@ public sealed partial class UtilityMod
         internal void Update()
         {
             if (UpdateLaunch()) return;
+            if (statsOpen) { UpdateStatsTab(); Hover(); return; }
             var cached=mod.historyArchive.Cached;
             if (pageLoad!=null && pageLoad.IsCompleted)
             {
@@ -498,7 +499,8 @@ public sealed partial class UtilityMod
             HistoryHit hit=null;
             Row hovered=null;
             Vector2 screen=mouse?.position.ReadValue() ?? Vector2.zero;
-            if (filterOverlay.gameObject.activeSelf) hit=PickerHit(screen);
+            if (statsOpen) hit=StatsHit(screen);
+            else if (filterOverlay.gameObject.activeSelf) hit=PickerHit(screen);
             else if (mouse!=null && RectTransformUtility.RectangleContainsScreenPoint(viewport,screen,null))
             {
                 foreach (var row in pool)

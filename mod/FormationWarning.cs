@@ -767,9 +767,11 @@ public sealed partial class UtilityMod
         }
     }
 
+    private static float WarningPulseAlpha() => .36f + .14f * Mathf.Sin(Time.unscaledTime * 3.2f);
+
     private void UpdateFormationWarning()
     {
-        float pulseAlpha = .36f + .14f * Mathf.Sin(Time.unscaledTime * 3.2f);
+        float pulseAlpha = WarningPulseAlpha();
         foreach (var pulse in formationPulses) if (pulse) pulse.alpha = pulseAlpha;
         if (Time.unscaledTime < nextFormationCheck) return;
         nextFormationCheck = Time.unscaledTime + (formationBoard ? .12f : 1f);

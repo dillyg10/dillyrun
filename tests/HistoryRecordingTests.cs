@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Threading;
+using System.Threading.Tasks;
 using Dillyrun;
 using Dillyrun.Playground;
 using static Dillyrun.MatchArchive;
@@ -451,6 +454,336 @@ internal static class HistoryRecordingTests
             "late requirement failure updates the cached result and preserves the boss win after restart");
     }
 
+    private static void TestCampaignBeforeEndless(string folder)
+    {
+        var logs=Directory.CreateDirectory(Path.Combine(folder,"logs")).FullName;
+        var lines=new List<string>();
+        void Log(string text)=>lines.Add($"[2025-01-01 01:01:{lines.Count:00}.1234] [INFO] "+text);
+        var hero=new { CharacterRef="seq:Hero_7", EntityId=Guid.NewGuid(), Rank=1,
+            CombatStartMaxHealthModifier=.9m, EquippedItems=Array.Empty<object>(), ActiveAbility=new { Id="seq:ActiveAbility_7" },
+            HeroClasses=Array.Empty<object>(), AppliedRankModifiers=new {} };
+        void FightAt(int stage,bool boss,bool won)
+        {
+            Log($"[BoardController.cs] [InitializeBoard:1] Initializing board for stage Stage_{stage}");
+            var json=System.Text.Json.JsonSerializer.Serialize(new {
+                Seed=stage,CurrentChunkIndex=stage==10000 ? 0 : 1,IsBossFloor=boss,GlobalPermanentCustomData=new {},
+                HeroDtos=new[]{hero},ReserveHeroDtos=Array.Empty<object>(),ActiveRelics=Array.Empty<object>()
+            });
+            Log("[BattleSimulationService.cs] [LogBattle:1] Starting battle with config: "+json);
+            Log("[EndConditionSystem.cs] [Tick:1] "+(won ? "All enemies are dead" : "All players are dead"));
+        }
+        Log("[RunSessionService.cs] [Init:1] Run session initialized with seed 42.");
+        Log("[RunSessionService.cs] [OnActStarted:1] Act boss relic activated for stage");
+        FightAt(10000,false,true);
+        FightAt(301301,true,true);
+        FightAt(101,false,true);
+        FightAt(102,false,false);
+        Log("[PlayerService.cs] [DecrementLife:1] Player has been defeated");
+        File.WriteAllLines(Path.Combine(logs,"2025-01-01-game.log"),lines);
+        var db=new MatchArchive(logs,folder,record:true);
+        var page=db.Refresh(default);
+        var totals=db.StatsFor(page,default).GetAwaiter().GetResult();
+        Check(page.Total==1 && page.Runs[0].Result==Outcome.Victory && page.Runs[0].Last.Stage==301301 &&
+            totals.Breakdown(false)==(0,1,0) && totals.Breakdown(true)==(0,1,0) && totals.HighestEndlessFloor==2,
+            "a dragon victory followed by an Endless loss counts as one SSS game and one win");
+    }
+
+    private static void TestKeywordTotals()
+    {
+        var tally=new KeywordTotals();
+        void Source(params int[] seconds)
+        {
+            foreach (var duration in seconds) tally.AddStall(false,duration);
+            tally.FinishSource();
+        }
+        Source(10);             // Hearty
+        Source(10,20,30);       // The Spark
+        Source(15,30,45);       // Instacast
+        Check(tally.Stall==7,"Rowan, Nyx and Sal have seven active Stalls including the 45s timer");
+        Source(10,10,20,20,30,30);
+        Check(tally.Stall==10,"multiple actions sharing a timer count once within a source");
+        Source(20);
+        Source(20);
+        Check(tally.Stall==12,"two items firing at the same time both count");
+        foreach (var reserve in new[]{false,true})
+        {
+            tally=new KeywordTotals();
+            tally.AddStall(false,10);
+            tally.AddStall(true,20);
+            tally.AddStall(true,40);
+            tally.AddRush(false);
+            tally.FinishSource(reserve,backup:true,hasRush:true,hasStall:true);
+            Check(tally.Stall==(reserve?2:1) && tally.Rush==1,
+                "field and Backup Only timers stay separate, with no extra duration trigger");
+        }
+    }
+
+    private sealed class GitHubResponse : HttpMessageHandler
+    {
+        internal string Json;
+        internal HttpStatusCode Status = HttpStatusCode.OK;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            if (request.Method != HttpMethod.Get || request.RequestUri.AbsoluteUri !=
+                "https://api.github.com/repos/dillyg10/dillyrun/releases/latest" ||
+                request.Headers.UserAgent.Count == 0 || request.Headers.Authorization != null)
+                throw new Exception("Unexpected release request");
+            return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Json) });
+        }
+    }
+
+    private static void TestUpdateCheck()
+    {
+        var handler = new GitHubResponse();
+        using var client = new HttpClient(handler);
+        DillyRunRelease Fetch(string json)
+        {
+            handler.Json = json;
+            return DillyRunRelease.FetchAsync(client, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        var update = Fetch(@"{""tag_name"":""v1.4.10"",""draft"":false,""prerelease"":false,""html_url"":""https://example.com""}");
+        Check(update.ShouldNotify("1.4.9","") && !update.ShouldNotify("1.4.10","") &&
+              !update.ShouldNotify("1.5","") && !update.ShouldNotify("unknown",""),
+            "GitHub update check compares numeric versions and requires a known installed version");
+        Check(update.Page == "https://github.com/dillyg10/dillyrun/releases/tag/v1.4.10",
+            "release link always targets the exact DillyRun tag");
+        Check(!update.ShouldNotify("1.4.4",update.Tag) && !update.ShouldNotify("1.4.4","1.4.10.0") &&
+              Fetch(@"{""tag_name"":""1.5""}").ShouldNotify("1.4.4",update.Tag),
+            "skipping a release suppresses repeat alerts and allows the next version");
+        Check(!Fetch(@"{""tag_name"":""v1.5""}").ShouldNotify("1.5.0","") &&
+              Fetch(@"{""tag_name"":""1.5.1""}").Page.EndsWith("/tag/1.5.1"),
+            "optional v prefix and missing patch do not change release ordering or tag links");
+        Check(Fetch(@"{""tag_name"":""v2.0"",""draft"":true}") == null &&
+              Fetch(@"{""tag_name"":""v2.0"",""prerelease"":true}") == null &&
+              Fetch(@"{""tag_name"":""v2.0-beta""}") == null && Fetch("{}") == null &&
+              Fetch(@"{""tag_name"":""v1.5/../../other""}") == null,
+            "draft, preview, missing and invalid tags never produce an update");
+        handler.Status = HttpStatusCode.Forbidden;
+        try { Fetch(@"{""tag_name"":""v2.0""}"); throw new Exception("Accepted HTTP error as a release"); }
+        catch (HttpRequestException) { Check(true, "GitHub rate limits cannot produce an update"); }
+    }
+
+    private static void TestShareCredit(int width,int height,int w,int h)
+    {
+        var data=new byte[width*height*4];
+        Array.Fill(data,(byte)100);
+        var dib=StatsBitmap.ForSharing(width,height,data);
+        int gold=0,letters=0;
+        for (int row=0;row<height;row++)
+        for (int x=0;x<width;x++)
+        {
+            uint pixel=(uint)dib[10+width*row+x];
+            if (row>=h || x<width-w)
+            {
+                if (pixel!=0xff646464) throw new Exception("Credit outside bottom-right corner");
+                continue;
+            }
+            if (pixel>>24!=255) throw new Exception("Clipboard pixels must remain opaque");
+            if (x<width-w+w/10 && ((pixel>>16)&255)>200 && (pixel&255)<125) gold++;
+            if (x>=width-w+w/10 && (pixel&255)>160) letters++;
+        }
+        Check(gold>5 && letters>100 && (uint)dib[10+width-1]==0xff141414 && data.All(b=>b==100),
+            $"clipboard credit at {width}x{height} has a gold hammer, light text and translucent background");
+    }
+
+    private static void TestOverview(string folder)
+    {
+        TestShareCredit(1147,575,240,21);
+        TestShareCredit(1720,862,360,32);
+        TestShareCredit(2293,1149,480,43);
+        TestShareCredit(3440,1724,720,64);
+        var pixels=StatsBitmap.FromRgba(1,2,new byte[]{1,2,3,0,4,5,6,255});
+        Check(pixels.Length==12 && pixels[0]==40 && pixels[1]==1 && pixels[2]==2 && pixels[3]==0x200001 &&
+            pixels[5]==8 && (uint)pixels[10]==0xff010203 && (uint)pixels[11]==0xff040506,
+            "clipboard bitmap has the expected orientation, channel order and opaque pixels");
+        string logs=Directory.CreateDirectory(Path.Combine(folder,"logs")).FullName;
+        MatchArchive Open()=>new(logs,folder,record:true);
+        StatsTotals Load(MatchArchive db) => db.StatsFor(db.Refresh(default),default).GetAwaiter().GetResult();
+        var start=new DateTime(2026,12,15,16,0,0,DateTimeKind.Utc);
+        var db=Open();
+        var empty=Load(db);
+        Check(empty.Games==0 && empty.Breakdown(false)==(0,0,0) && empty.Breakdown(true)==(0,0,0),"empty overview");
+        Run Make(int offset,Outcome result)
+        {
+            var first=Battle(2101,Outcome.Defeat);
+            first.Relics=new[]{900,720,782,51};
+            first.Party=new[]{Unit(8,801)};
+            first.Party[0].Items=new[]{99};
+            first.DefeatedEnemies=new[]{42};
+            first.ReadCounters();
+            var last=Battle(2101,Outcome.Victory);
+            last.ReadCounters();
+            last.DamageDealt=3000000000L;
+            last.DamageTaken=70;
+            var run=new Run { Date=start.AddHours(offset),Difficulty=SSS,Result=result,
+                RecordingId=Guid.NewGuid().ToString("N"),Fights=new(){first,last},Final=last.EndSnapshot() };
+            run.Final.Reserve[0].ChoiceHint=2103;
+            run.Final.Reserve[0].Items=new[]{0,45};
+            run.Final.Relics=new[]{900,720,782,50,50};
+            run.Final.Rush=11;
+            run.Final.Stall=5;
+            run.Final.Shards=29;
+            return run;
+        }
+        foreach (int i in new[]{2,0,1}) db.SaveRecording(Make(i,Outcome.Victory));
+        var three=Load(db);
+        var mixed=new StatsTotals();
+        mixed.Merge(three);
+        foreach (var (difficulty,result) in new[]{(RedRift,Outcome.Victory),(RedRift,Outcome.Defeat),
+            (SSS,Outcome.Defeat),(SS,Outcome.Victory),(BOrA,Outcome.Defeat),(Base,Outcome.Defeat),
+            (RedRift,Outcome.Unknown),(Unknown,Outcome.Victory)})
+        {
+            var run=Make(5,result);
+            run.Difficulty=difficulty;
+            mixed.Include(run);
+        }
+        Check(mixed.Breakdown(false)==(2,4,3) && mixed.Breakdown(true)==(1,3,1),
+            "played and won breakdowns include SSS losses, group lower tiers and exclude incomplete runs");
+        Check(three.Games==3 && three.Wins==3 && three.BestStreak==3,
+            "overall streak continues across calendar weeks");
+        Check(three.Heroes.Count==2 && three.Heroes[26]==3 && three.Heroes[21]==3 &&
+              three.Items.Count==2 && three.Items[40]==3 && three.Items[45]==3 &&
+              !three.Items.ContainsKey(0) && three.Relics.Count==1 && three.Relics[50]==3,
+            "count only the final party, reserve, items and relics once per run, excluding Red Rift and starter kits");
+        Check(three.Specializations[21].Count==1 && three.Specializations[21][2103]==3 &&
+            three.Specializations[26][2601]==3,"count final B choices after retraining");
+        var legacy=Make(6,Outcome.Victory);
+        legacy.RecordingId=null;
+        legacy.Final=null;
+        legacy.Last.Party[0].ChoiceHint=0;
+        legacy.Last.Party[0].Active=456;
+        legacy.Last.Reserve[0].ChoiceHint=0;
+        var choices=new Dictionary<int,HistoryChoices.Option[]> {
+            [26]=new[]{new HistoryChoices.Option(2601,456,0,0)},
+            [21]=new[]{new HistoryChoices.Option(2101,0,1,0),new HistoryChoices.Option(2102,0,2,0)}
+        };
+        legacy.Fights.RemoveAt(0);
+        var inferred=new StatsTotals();
+        inferred.Include(legacy,choices);
+        Check(inferred.Specializations[26][2601]==1 && !inferred.Specializations.ContainsKey(21),
+            "count resolved legacy upgrades and skip ambiguous choices");
+        Check(three.Enemies["Enemy:42"]==9 && three.Enemies["Enemy:1"]==3 &&
+              three.Dealt==9000000000L && three.Taken==210 && three.Measured==3 && three.Battles==6,
+            "partial losses, duplicate opponents and missing historical damage");
+        Check(three.Shards==87 && three.Rushes==33 && three.Stalls==15,"use one final set of counters per run");
+        Check(ReferenceEquals(three,Load(db)),"warm overview reuses its snapshot");
+        var file=Path.Combine(folder,"MatchHistory","recorded","stats-v3.json");
+        var reopened=Load(Open());
+        Check(File.Exists(file) && reopened.BestStreak==3 && reopened.Breakdown(false)==(0,3,0) &&
+            reopened.Breakdown(true)==(0,3,0),"durable overview after restart");
+        var changed=Make(3,Outcome.Defeat);
+        changed.Difficulty=SS;
+        db.SaveRecording(changed);
+        db.SaveRecording(Make(4,Outcome.Victory));
+        Check(Load(db).BestStreak==3 && Load(db).Wins==4 && Load(db).Breakdown(false)==(0,4,1) &&
+              Load(db).Breakdown(true)==(0,4,0),"loss breaks streak and only counts toward games played");
+        changed.Result=Outcome.Victory;
+        db.SaveRecording(changed);
+        Check(Load(db).BestStreak==5 && Load(db).Breakdown(true)==(0,4,1),"corrected run replaces existing contribution");
+        File.Delete(Path.Combine(Path.GetDirectoryName(file),changed.RecordingId+".json.gz"));
+        Check(Load(db).Games==4 && Load(db).BestStreak==4 && Load(db).Breakdown(true)==(0,4,0),"deleted runs no longer count");
+        File.WriteAllText(file,"broken");
+        Check(Load(Open()).Games==4 && File.ReadAllText(file)!="broken","rebuild damaged stats cache");
+        var e=new EndlessProgress();
+        e.Observe(Kind.Session,34);
+        e.Observe(Kind.Board,101);
+        e.Observe(Kind.Battle);
+        e.Observe(Kind.Loss);
+        e.Observe(Kind.Board,101);
+        e.Observe(Kind.Battle);
+        e.Observe(Kind.Win);
+        e.Observe(Kind.Win);
+        e.Observe(Kind.Board,102);
+        e.Observe(Kind.Battle);
+        e.Observe(Kind.Loss);
+        e.Observe(Kind.Session,78);
+        e.Observe(Kind.Board,101);
+        e.Observe(Kind.Battle);
+        Check(e.Best==2,"highest Endless floor includes the lost floor, ignoring retries and separate sessions");
+        db.NoteEndlessFloor(6);
+        db.NoteEndlessFloor(3);
+        Check(Open().HighestLiveFloor==6 && Load(db).Games==4,"persist new Endless records separately from campaign runs");
+    }
+
+    // Optional integration check. Never build an index in the player's save directory.
+    private static void CheckSavedOverview(string source,string folder,string optionsFile)
+    {
+        foreach (var dir in new[]{"v7","recorded"})
+        {
+            string dst=Directory.CreateDirectory(Path.Combine(folder,"MatchHistory",dir)).FullName;
+            foreach (string path in Directory.GetFiles(Path.Combine(source,dir)))
+            {
+                string name=Path.GetFileName(path);
+                if (name=="runs.idx" || (name.EndsWith(".json.gz") && name!="pending.json.gz"))
+                    File.Copy(path,Path.Combine(dst,name));
+            }
+        }
+        MatchArchive Open()=>new(Path.Combine(folder,"logs"),folder,record:true);
+        var archive=Open();
+        var page=archive.Refresh(default);
+        // Optional snapshot of the game's B choices (ID, active, passive, class).
+        var catalog=optionsFile==null ? null : File.ReadLines(optionsFile)
+            .Select(line=>line.Split('\t').Select(int.Parse).ToArray())
+            .GroupBy(row=>row[0]/100).ToDictionary(group=>group.Key,group=>group
+                .Select(row=>new HistoryChoices.Option(row[0],row[1],row[2],row[3])).ToArray());
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        var totals=archive.StatsFor(page,default,catalog).GetAwaiter().GetResult();
+        var initial=clock.ElapsedMilliseconds;
+        var reopened=Open();
+        var head=reopened.Refresh(default);
+        clock.Restart();
+        var warm=reopened.StatsFor(head,default,catalog).GetAwaiter().GetResult();
+        var cached=clock.ElapsedMilliseconds;
+        var finalHeroes=new Dictionary<int,int>();
+        var finalGear=new Dictionary<int,int>();
+        var finalRelics=new Dictionary<int,int>();
+        int wins=0, games=0, battles=0;
+        var playedByMode=new int[3];
+        var wonByMode=new int[3];
+        long rush=0,stall=0,shards=0;
+        for (int i=0;i<page.Count;i++)
+        foreach (var run in archive.OpenPage(i,default).Runs)
+        {
+            games++;
+            int mode=run.Difficulty==RedRift ? 0 : run.Difficulty==SSS ? 1 : 2;
+            playedByMode[mode]++;
+            if (run.Result==Outcome.Victory) { wins++; wonByMode[mode]++; }
+            battles+=run.Fights.Count;
+            var board=run.Final??run.Fights.Last();
+            var party=board.Party.Concat(board.Reserve);
+            foreach (var id in party.Select(h=>h.Id).Where(id=>id>0).Distinct()) StatsTotals.Count(finalHeroes,id);
+            foreach (var id in party.SelectMany(h=>h.Items).Where(id=>id>0).Distinct()) StatsTotals.Count(finalGear,id);
+            foreach (var id in board.Relics.Distinct())
+                if (id>0 && id!=900 && (id<720 || id>782)) StatsTotals.Count(finalRelics,id);
+            rush+=Math.Max(0,run.Last.Rush);
+            stall+=Math.Max(0,run.Last.Stall);
+            shards+=Math.Max(0,run.Last.Shards);
+        }
+        foreach (var s in new[]{totals,warm})
+        {
+            Check(s.Breakdown(false)==(playedByMode[0],playedByMode[1],playedByMode[2]) &&
+                s.Breakdown(true)==(wonByMode[0],wonByMode[1],wonByMode[2]),
+                $"Red Rift / SSS / Other — played {s.Breakdown(false)}, wins {s.Breakdown(true)}");
+            Check(s.Games==games && s.Wins==wins && s.Battles==battles && s.Rushes==rush &&
+                s.Stalls==stall && s.Shards==shards && s.Heroes.Count==finalHeroes.Count && s.Items.Count==finalGear.Count &&
+                finalHeroes.All(p=>s.Heroes.GetValueOrDefault(p.Key)==p.Value) && finalGear.All(p=>s.Items.GetValueOrDefault(p.Key)==p.Value) &&
+                finalRelics.Count==s.Relics.Count && finalRelics.All(p=>s.Relics.GetValueOrDefault(p.Key)==p.Value),
+                $"archive overview matches {games} runs, {wins} wins, {battles} battles");
+        }
+        Check(totals.BestStreak==warm.BestStreak && totals.HighestEndlessFloor==warm.HighestEndlessFloor &&
+            totals.StageDeaths.Count==warm.StageDeaths.Count && totals.MissingKills==warm.MissingKills,
+            "reopened archive retains streaks and enemy results");
+        Check(totals.Specializations.Count==warm.Specializations.Count &&
+            totals.Specializations.All(p=>warm.Specializations[p.Key].Count==p.Value.Count &&
+                p.Value.All(q=>warm.Specializations[p.Key][q.Key]==q.Value) && p.Value.Values.Sum()<=warm.Heroes[p.Key]),
+            "reopened archive retains final specialization frequencies");
+        foreach (var pair in warm.Heroes.OrderByDescending(x=>x.Value).Take(4))
+            Console.WriteLine($"Hero {pair.Key} on {pair.Value} boards, favorite B: {warm.Specializations.GetValueOrDefault(pair.Key)?.MaxBy(p=>p.Value)}");
+        Console.WriteLine($"Stats indexing {initial} ms, reopening {cached} ms. Endless floor {warm.HighestEndlessFloor}, streak {warm.BestStreak}, " +
+            $"lead hero {warm.Heroes.MaxBy(p=>p.Value)}, items {string.Join(", ",warm.Items.OrderByDescending(x=>x.Value).Take(4))}, {warm.MissingKills} battles without kill data.");
+    }
+
     // An optional copy of a v7 index exercises pagination across the legacy boundary.
     public static void Main(string[] args)
     {
@@ -459,8 +792,17 @@ internal static class HistoryRecordingTests
         Directory.CreateDirectory(logs);
         try
         {
+            if (args.Length is 2 or 3 && args[0]=="--stats")
+            {
+                CheckSavedOverview(args[1],folder,args.ElementAtOrDefault(2));
+                return;
+            }
+            TestUpdateCheck();
             TestEncounters();
+            TestKeywordTotals();
+            TestOverview(Path.Combine(folder,"overview"));
             TestRiftOutcomes(Path.Combine(folder,"rift"));
+            TestCampaignBeforeEndless(Path.Combine(folder,"endless"));
             Check(CanRecord(false,false,false) && !CanRecord(false,true,false) &&
                 !CanRecord(false,false,true) && !CanRecord(true,false,false),"exclude replays and Playground");
             var cleared=ResolveRunOutcome(Outcome.Unknown,Outcome.Victory);

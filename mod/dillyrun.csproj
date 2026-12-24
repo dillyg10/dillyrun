@@ -26,6 +26,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\SummaryIcons.rgba.gz" LogicalName="Dillyrun.SummaryIcons.rgba.gz" />
+    <EmbeddedResource Include="Assets\ShareCredit.bgra.gz" LogicalName="Dillyrun.ShareCredit.bgra.gz" />
   </ItemGroup>
 </Project>
 

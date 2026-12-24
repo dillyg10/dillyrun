@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.5
+
+### Guildrun Wrapped
+
+Open **Match History → Stats** to see your favorites and records across completed runs, including runs from before you installed DillyRun when Guildrun’s logs are still available.
+
+- See your four most played heroes and their most picked B-rank specializations, your favorite items and relics, and your most played guild. Rankings use the final party and reserve. Starter and Unique relics are excluded.
+- Find out which dragon you defeated most, see your three most defeated enemies, and check lifetime totals for Rushes, Stalls, and shards generated.
+- Compare your longest weekly Red Rift streak with your longest streak across weeks and see your highest Endless floor. Hover **Games played** or **Wins** for a Red Rift, SSS, and Other breakdown. A dragon victory stays a win if you later lose in Endless.
+- Hover heroes, specializations, items, relics, and enemies for in-game tooltips. Hover the guild to see its members. Click **Share** on Windows to copy your card to the clipboard.
+- Stats saves a local index after the first import. Corrected or removed runs now update the totals, too.
+
+### Update notifications
+
+The main menu now links to the latest GitHub release when an update is available. Choose **Skip this version** to wait for the next one, or turn off checks under **Settings → DillyRun → General**.
+
+### Fixes
+
+- Fixed inflated **Stall Active** counts when several effects shared one timer. Separate timers and separate copies of an item still count individually.
+- Fixed missing **Rush Active** and **Stall Active** counts on item tooltips, including when holding Shift, and a recurring tooltip error during runs.
+- Fixed Match History showing stale results when an existing run was corrected without changing its filename.
+
 ## v1.4.4
 
 ### Red Rift crash fix

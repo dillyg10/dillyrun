@@ -9,6 +9,7 @@ using Il2CppEmber.Balancing.Sheets.Abilities.ActiveAbilities;
 using Il2CppEmber.Balancing.Sheets.Abilities.PassiveAbilities;
 using Il2CppEmber.Balancing.Sheets.Characters;
 using Il2CppEmber.Balancing.Sheets.Characters.Classes;
+using Il2CppEmber.Balancing.Sheets.Characters.Guilds;
 using Il2CppEmber.Balancing.Sheets.Characters.Heroes;
 using Il2CppEmber.Balancing.Sheets.Characters.Enemies;
 using Il2CppEmber.Balancing.Sheets.Items;
@@ -42,6 +43,12 @@ public sealed partial class UtilityMod
         private KeywordTally countedKeywords;
         private IKeywordParser parser;
 
+        private void ClearHistoryTip()
+        {
+            ShowHistoryTip(null,Vector2.zero);
+            tip.transform.parent.gameObject.SetActive(false);
+        }
+
         private bool ShowHistoryTip(HistoryHit hit,Vector2 point)
         {
             bool shift=Keyboard.current?.shiftKey.isPressed==true;
@@ -52,15 +59,29 @@ public sealed partial class UtilityMod
                 if (view) view.gameObject.SetActive(false);
                 if (portraitCard) portraitCard.gameObject.SetActive(false);
                 if (choicesCard) choicesCard.gameObject.SetActive(false);
+                if (guildCard) guildCard.gameObject.SetActive(false);
+                if (breakdownCard) breakdownCard.gameObject.SetActive(false);
                 if (hit==null) return false;
                 try
                 {
+                    if (hit==gamesHit || hit==winsHit)
+                    {
+                        ShowBreakdown(hit);
+                        PositionPreview(breakdownCard,point);
+                        return true;
+                    }
                     if (hit.Art.Entry==null)
                     {
                         if (hit.Hero==null || hit.Art.Name!=UnrecordedChoice ||
                             !ambiguous.TryGetValue(hit.Hero,out var choices) || choices.Length==0) return false;
                         ShowChoices(hit.Hero,choices);
                         PositionPreview(choicesCard,point);
+                        return true;
+                    }
+                    if (hit.Art.Entry is GuildEntry guild)
+                    {
+                        ShowGuild(hit.Art,guild.Id.SequentialId);
+                        PositionPreview(guildCard,point);
                         return true;
                     }
                     if (hit.Art.Entry is HeroEntry or EnemyEntry)
@@ -106,6 +127,8 @@ public sealed partial class UtilityMod
                 }
                 catch (Exception ex)
                 {
+                    if (breakdownCard) breakdownCard.gameObject.SetActive(false);
+                    if (guildCard) guildCard.gameObject.SetActive(false);
                     if (choicesCard) choicesCard.gameObject.SetActive(false);
                     if (portraitCard) portraitCard.gameObject.SetActive(false);
                     if (view) view.gameObject.SetActive(false);
@@ -115,6 +138,8 @@ public sealed partial class UtilityMod
                 }
                 finally { renderingHistoryTip=null; }
             }
+            if (breakdownCard && breakdownCard.gameObject.activeSelf) { PositionPreview(breakdownCard,point); return true; }
+            if (guildCard && guildCard.gameObject.activeSelf) { PositionPreview(guildCard,point); return true; }
             if (choicesCard && choicesCard.gameObject.activeSelf) { PositionPreview(choicesCard,point); return true; }
             if (portraitCard && portraitCard.gameObject.activeSelf) { PositionPreview(portraitCard,point); return true; }
             if (!view || !view.gameObject.activeSelf) return false;
@@ -458,8 +483,8 @@ public sealed partial class UtilityMod
             if (rush || stall)
             {
                 var tally=HistoricalKeywords(fight);
-                if (rush) lines.Add(FormatActive("Rush",tally.r,null));
-                if (stall) lines.Add(FormatActive("Stall",tally.s,null));
+                if (rush) lines.Add(FormatActive("Rush",tally.Rush,null));
+                if (stall) lines.Add(FormatActive("Stall",tally.Stall,null));
             }
             if (lines.Count==0) return;
             if (nativeSample) BeforeHint(string.Join("\n",lines),replaced.Count==0);
