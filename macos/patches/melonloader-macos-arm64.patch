@@ -1,0 +1,244 @@
+diff --git a/Dependencies/Il2CppAssemblyGenerator/Packages/Cpp2IL.cs b/Dependencies/Il2CppAssemblyGenerator/Packages/Cpp2IL.cs
+index 3be0e83..1917ac3 100644
+--- a/Dependencies/Il2CppAssemblyGenerator/Packages/Cpp2IL.cs
++++ b/Dependencies/Il2CppAssemblyGenerator/Packages/Cpp2IL.cs
+@@ -157,12 +157,13 @@ namespace MelonLoader.Il2CppAssemblyGenerator.Packages
+             if (!processed)
+                 return false;
+ 
+-            var process = Process.Start("chmod", $"+x \"{FilePath}\"");
++            // FilePath is the downloaded zip, which is removed once extracted; the executable is ExeFilePath.
++            var process = Process.Start("chmod", $"+x \"{ExeFilePath}\"");
+             process?.WaitForExit();
+             if (process?.ExitCode != 0)
+             {
+                 Core.Logger.Error($"Failed to set the needed permissions on Cpp2IL, please run the following command " +
+-                                  $"and try again: chmod +x {FilePath}");
++                                  $"and try again: chmod +x {ExeFilePath}");
+                 return false;
+             }
+             return true;
+diff --git a/MelonLoader.Bootstrap/Utils/Dobby.cs b/MelonLoader.Bootstrap/Utils/Dobby.cs
+index f2ea852..46e7e54 100644
+--- a/MelonLoader.Bootstrap/Utils/Dobby.cs
++++ b/MelonLoader.Bootstrap/Utils/Dobby.cs
+@@ -13,18 +13,60 @@ public static partial class Dobby
+     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+     private static partial int Destroy(nint target);
+ 
++    // On arm64, Unity builds can export il2cpp_* functions as bare 4-byte `b <impl>` thunks laid out
++    // back to back. Dobby writes a 16-byte patch (ldr x17, #8; br x17; <8-byte address>), which would
++    // overwrite the neighbouring exports. Hook the thunk's destination instead.
++    private static nint ResolveBranchThunks(nint address)
++    {
++        if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
++            return address;
++
++        var current = address;
++        for (var depth = 0; depth < 8; depth++)
++        {
++            var insn = (uint)Marshal.ReadInt32(current);
++            if ((insn & 0xFC000000u) != 0x14000000u) // unconditional `b imm26` (not `bl`)
++                break;
++
++            var offset = (int)((insn & 0x03FFFFFFu) << 6) >> 4; // sign-extend imm26, then * 4
++            current += offset;
++        }
++
++        if (current != address)
++            Core.Logger.Msg($"Hook target 0x{address:X} is a branch thunk; hooking 0x{current:X} instead");
++
++        return current;
++    }
++
++    // Identical-code-folded methods share one native body (the extra methods are `b` thunks to it).
++    // Hooking the same body twice makes the second trampoline re-enter the first detour forever, so
++    // the first hook serves every method that resolves to the same body.
++    private static readonly Dictionary<nint, nint> Hooked = [];
++
+     public static nint HookAttach(nint target, nint detour)
+     {
++        target = ResolveBranchThunks(target);
++        lock (Hooked)
++        {
++            if (Hooked.TryGetValue(target, out var existing))
++            {
++                Core.Logger.Msg($"Target 0x{target:X} is already hooked; reusing the existing hook");
++                return existing;
++            }
++        }
+         nint original = 0;
+         if (Hook(target, detour, ref original) != 0)
+         {
+             throw new AccessViolationException($"Could not prepare patch to target {target:X}");
+         }
++        lock (Hooked) Hooked[target] = original;
+         return original;
+     }
+ 
+     public static void HookDetach(nint target)
+     {
++        target = ResolveBranchThunks(target);
++        lock (Hooked) Hooked.Remove(target);
+         var result = Destroy(target);
+         if (result is not 0 and not -1)
+         {
+diff --git a/MelonLoader/Core.cs b/MelonLoader/Core.cs
+index d0db0c9..e892c0f 100644
+--- a/MelonLoader/Core.cs
++++ b/MelonLoader/Core.cs
+@@ -153,6 +153,7 @@ namespace MelonLoader
+             Fixes.Il2CppInterop.Il2CppInteropFixes.Install();
+             //Fixes.Il2CppInterop.Il2CppInteropIl2CppObjectBaseFix.Install();
+             Fixes.Il2CppInterop.Il2CppInteropInjectorHelpersSetupFix.Install();
++            Fixes.Il2CppInterop.Il2CppInteropMacArm64HooksFix.Install();
+             Fixes.Il2CppInterop.Il2CppInteropGetFieldDefaultValueFix.Install();
+             Fixes.Il2CppInterop.Il2CppICallInjector.Install();
+ 
+diff --git a/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropInjectorHelpersSetupFix.cs b/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropInjectorHelpersSetupFix.cs
+index aa53ae8..3557f42 100644
+--- a/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropInjectorHelpersSetupFix.cs
++++ b/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropInjectorHelpersSetupFix.cs
+@@ -69,6 +69,15 @@ namespace MelonLoader.Fixes.Il2CppInterop
+ 
+         private static IEnumerable<CodeInstruction> Setup_Transpiler(IEnumerable<CodeInstruction> instructions)
+         {
++            if (Il2CppInteropMacArm64HooksFix.IsApplicable)
++            {
++                // Il2CppInterop can't scan arm64 code. These two only matter for injected generic methods and enums.
++                instructions = RemoveField("GenericMethodGetMethodHook", _injectorType, instructions);
++                instructions = RemoveField("GenericMethodGetMethodHook_Unity6", _injectorType, instructions);
++                instructions = RemoveField("GetFieldDefaultValueHook", _injectorType, instructions);
++                return instructions;
++            }
++
+             if (ShouldUseNewHook())
+                 instructions = ReplaceField(
+                     "GenericMethodGetMethodHook", _injectorType, 
+diff --git a/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropMacArm64HooksFix.cs b/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropMacArm64HooksFix.cs
+new file mode 100644
+index 0000000..3f508b3
+--- /dev/null
++++ b/MelonLoader/Fixes/Il2CppInterop/Il2CppInteropMacArm64HooksFix.cs
+@@ -0,0 +1,121 @@
++#if NET6_0_OR_GREATER
++
++using System;
++using System.Reflection;
++using System.Runtime.InteropServices;
++using HarmonyLib;
++using Il2CppInterop.Runtime;
++using Il2CppInterop.Runtime.Injection;
++
++namespace MelonLoader.Fixes.Il2CppInterop
++{
++    // Il2CppInterop finds the game functions it detours by disassembling them with Iced, which only decodes x86.
++    // On macOS arm64 that finds nothing, so Setup() throws ("Required target method ... not found").
++    //
++    // This resolves the three detours an injected MonoBehaviour needs (Class::FromIl2CppType, Class::FromName,
++    // MetadataCache::GetTypeInfoFromTypeDefinitionIndex) from the il2cpp_* export thunks, and refuses to hook
++    // unless the target's prologue matches a known build. Everything the scanner can't handle is skipped:
++    // GenericMethod::GetMethod and Class::GetFieldDefaultValue are only consulted for injected generic methods
++    // and injected enums, which Il2CppInterop's own support types do not use.
++    internal static class Il2CppInteropMacArm64HooksFix
++    {
++        internal static bool IsApplicable
++            => RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
++            && RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
++
++        private sealed class Known
++        {
++            // Offsets are unslid Mach-O virtual addresses of GameAssembly.dylib.
++            internal string Export; internal long ExportOffset;
++            internal long TargetOffset; internal uint[] Prologue;
++        }
++
++        // Guildrun Demo 0.5.14, Unity 6000.0.64f1, thin arm64 GameAssembly.dylib
++        private static readonly Known FromIl2CppType = new Known
++        {
++            Export = "il2cpp_class_from_il2cpp_type", ExportOffset = 0xd20170,
++            TargetOffset = 0xd90fac, Prologue = [0xa9bd57f6, 0xa9014ff4, 0xa9027bfd, 0x910083fd]
++        };
++        private static readonly Known FromName = new Known
++        {
++            Export = "il2cpp_class_from_name", ExportOffset = 0xd20178,
++            TargetOffset = 0xd85a8c, Prologue = [0xd10283ff, 0xa90567fa, 0xa9065ff8, 0xa90757f6]
++        };
++        // Reached from il2cpp_image_get_class -> Image::GetType -> GetTypeInfoFromHandle (a divide by sizeof(handle
++        // record), then a tail call). The export chain isn't followed here; the offset is pinned instead.
++        private static readonly Known TypeInfoFromIndex = new Known
++        {
++            Export = "il2cpp_class_from_name", ExportOffset = 0xd20178,
++            TargetOffset = 0xd7b7d8, Prologue = [0xd10183ff, 0xa90167fa, 0xa9025ff8, 0xa90357f6]
++        };
++
++        private static MethodInfo _getExport;
++
++        internal static void Install()
++        {
++            if (!IsApplicable)
++                return;
++
++            try
++            {
++                var runtime = typeof(ClassInjector).Assembly;
++                var injector = runtime.GetType("Il2CppInterop.Runtime.Injection.InjectorHelpers", true);
++                _getExport = injector.GetMethod("GetIl2CppExport", BindingFlags.NonPublic | BindingFlags.Static)
++                    ?? throw new Exception("Failed to get InjectorHelpers.GetIl2CppExport");
++
++                Patch(runtime, "Class_FromIl2CppType_Hook", nameof(FromIl2CppType_Prefix));
++                Patch(runtime, "Class_FromName_Hook", nameof(FromName_Prefix));
++                Patch(runtime, "MetadataCache_GetTypeInfoFromTypeDefinitionIndex_Hook", nameof(TypeInfo_Prefix));
++            }
++            catch (Exception e)
++            {
++                MelonLogger.Error(e);
++            }
++        }
++
++        private static void Patch(Assembly runtime, string hookType, string prefix)
++        {
++            var type = runtime.GetType("Il2CppInterop.Runtime.Injection.Hooks." + hookType, true);
++            var find = type.GetMethod("FindTargetMethod", BindingFlags.Public | BindingFlags.Instance)
++                ?? throw new Exception($"Failed to get {hookType}.FindTargetMethod");
++            var method = typeof(Il2CppInteropMacArm64HooksFix).GetMethod(prefix, BindingFlags.NonPublic | BindingFlags.Static);
++            Core.HarmonyInstance.Patch(find, new HarmonyMethod(method));
++        }
++
++        private static bool FromIl2CppType_Prefix(ref IntPtr __result) => Resolve(FromIl2CppType, ref __result);
++        private static bool FromName_Prefix(ref IntPtr __result) => Resolve(FromName, ref __result);
++        private static bool TypeInfo_Prefix(ref IntPtr __result) => Resolve(TypeInfoFromIndex, ref __result);
++
++        // Returns false (skipping the original scanner) only when the target was identified and verified.
++        private static bool Resolve(Known k, ref IntPtr result)
++        {
++            try
++            {
++                nint export = (IntPtr)_getExport.Invoke(null, [k.Export]);
++                nint image = export - (nint)k.ExportOffset;
++                nint target = image + (nint)k.TargetOffset;
++
++                for (var i = 0; i < k.Prologue.Length; i++)
++                {
++                    var word = (uint)Marshal.ReadInt32(target + i * 4);
++                    if (word != k.Prologue[i])
++                    {
++                        MelonLogger.Warning($"[MacArm64Hooks] {k.Export} +0x{k.TargetOffset:X}: prologue word {i} is 0x{word:X8}, expected 0x{k.Prologue[i]:X8}; this is not the known GameAssembly build, falling back to Il2CppInterop's scanner");
++                        return true;
++                    }
++                }
++
++                MelonLogger.Msg($"[MacArm64Hooks] {k.Export}: image base 0x{(long)image:X}, target 0x{(long)target:X} (+0x{k.TargetOffset:X})");
++                result = (IntPtr)target;
++                return false;
++            }
++            catch (Exception e)
++            {
++                MelonLogger.Warning($"[MacArm64Hooks] {e.Message}; falling back to Il2CppInterop's scanner");
++                return true;
++            }
++        }
++    }
++}
++
++#endif

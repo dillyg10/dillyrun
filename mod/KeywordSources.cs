@@ -89,7 +89,7 @@ public sealed partial class UtilityMod
                     {
                         if(!item || !item._activeSlotParent || !item._activeSlotParent.activeInHierarchy) continue;
                         Candidate(item._activeSlotImage);
-                        if(item.ItemId is {} id && id.HasValue && itemId.Guid.Equals(id.Value.Guid))
+                        if(item.ItemId is {} id && id.HasValue && itemId.Guid.Equals(id.value.Guid))
                         {
                             Draw(item._activeSlotImage);
                             matched=true;
@@ -100,7 +100,7 @@ public sealed partial class UtilityMod
                 if(!slot._abilitiesView) continue;
                 var owner=track.HudOwner is Il2CppEmber.Scopes.GameRun.GameRegistry.Data.Characters.HeroId hero ? hero :
                     heroMapping.TryGetValue(track.Owner,out var mapped) ? mapped : default;
-                var holder=instance.partyBindings.TryGetValue(slot.GetInstanceID(),out var binding) ? binding.Id : slot.HeroId.Value;
+                var holder=instance.partyBindings.TryGetValue(slot.GetInstanceID(),out var binding) ? binding.Id : slot.HeroId.value;
                 bool owns=owner.Guid.Equals(holder.Guid);
                 bool found=false;
                 foreach(var ability in slot._abilitiesView._abilities)

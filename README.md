@@ -187,6 +187,10 @@ The mod also runs under Proton. After the steps above, and before launching:
 
 If the mod does not load, check MelonLoader/Latest.log in the game folder.
 
+### macOS (Apple Silicon, experimental)
+
+DillyRun runs on the macOS Steam build with a patched MelonLoader and Il2CppInterop. The Windows downloads do not work there. See [macos/README.md](macos/README.md) for the full setup.
+
 ## Build from source
 
 With the .NET 6 SDK and the game's MelonLoader-generated IL2CPP assemblies installed, run the following command.

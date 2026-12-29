@@ -194,7 +194,7 @@ public sealed partial class UtilityMod
             try
             {
                 var owner = source._heroId;
-                if (owner is not null && owner.HasValue && owner.Value.Guid.Equals(hero.HeroId.Guid)) return entry;
+                if (owner is not null && owner.HasValue && owner.value.Guid.Equals(hero.HeroId.Guid)) return entry;
             }
             catch (NullReferenceException) { /* Unbound IL2CPP nullable during a slot change. */ }
         }
@@ -582,7 +582,7 @@ public sealed partial class UtilityMod
                         foreach (var effect in entry.GetAllEffects())
                             if (effect?.TryCast<ModularEffectWithPlacementFeedback>()?.PlacementFeedback != null) positional = true;
                     }
-                    if (!positional || (entry.HasQuestEffect && !source._effectsReader.IsQuestEffectCompleted(fieldSlot.ItemId.Value))) continue;
+                    if (!positional || (entry.HasQuestEffect && !source._effectsReader.IsQuestEffectCompleted(fieldSlot.ItemId.value))) continue;
                 }
                 var target = fieldSlot._activeSlotImage.rectTransform;
                 hash.Add(target.GetInstanceID()); hash.Add(entry.Pointer); hash.Add(seal);
