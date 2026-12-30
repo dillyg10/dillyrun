@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework><PlatformTarget>AnyCPU</PlatformTarget>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>dillyrun</AssemblyName>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>..\outputs\</OutputPath>
+    <Deterministic>true</Deterministic>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Guildrun Demo</GameDir>
+    <Net6Runtime Condition="'$(Net6Runtime)' == ''">C:\Program Files\dotnet\shared\Microsoft.NETCore.App\6.0.11</Net6Runtime>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(Net6Runtime)\*.dll"
+      Exclude="$(Net6Runtime)\api-ms-*.dll;$(Net6Runtime)\clretwrc.dll;$(Net6Runtime)\clrjit.dll;$(Net6Runtime)\coreclr.dll;$(Net6Runtime)\dbgshim.dll;$(Net6Runtime)\hostpolicy.dll;$(Net6Runtime)\Microsoft.DiaSymReader.Native.amd64.dll;$(Net6Runtime)\mscordaccore*.dll;$(Net6Runtime)\mscordbi.dll;$(Net6Runtime)\mscorrc.dll;$(Net6Runtime)\msquic.dll;$(Net6Runtime)\System.IO.Compression.Native.dll;$(Net6Runtime)\ucrtbase.dll"
+      Private="false" />
+    <Reference Include="$(GameDir)\MelonLoader\net6\MelonLoader.dll" Private="false" />
+    <Reference Include="$(GameDir)\MelonLoader\net6\0Harmony.dll" Private="false" />
+    <Reference Include="$(GameDir)\MelonLoader\net6\Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(GameDir)\MelonLoader\net6\Il2CppInterop.Common.dll" Private="false" />
+    <Reference Include="$(GameDir)\MelonLoader\Il2CppAssemblies\*.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\SummaryIcons.rgba.gz" LogicalName="Dillyrun.SummaryIcons.rgba.gz" />
+    <EmbeddedResource Include="Assets\ShareCredit.bgra.gz" LogicalName="Dillyrun.ShareCredit.bgra.gz" />
+  </ItemGroup>
+<ItemGroup><Compile Include="..\macos\NullableStub.cs" /></ItemGroup></Project>
+
+

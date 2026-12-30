@@ -1,0 +1,854 @@
+diff --git a/Il2CppInterop.HarmonySupport/Il2CppDetourMethodPatcher.cs b/Il2CppInterop.HarmonySupport/Il2CppDetourMethodPatcher.cs
+index 2accee3..7b19e58 100644
+--- a/Il2CppInterop.HarmonySupport/Il2CppDetourMethodPatcher.cs
++++ b/Il2CppInterop.HarmonySupport/Il2CppDetourMethodPatcher.cs
+@@ -190,6 +190,13 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
+     // Tries to guess whether a function needs a return buffer for the return struct, in all cases except win64 it's undefined behaviour
+     private static bool IsReturnBufferNeeded(int size)
+     {
++        // ARM64 passes the return buffer in x8 rather than as the first parameter. CoreCLR handles x8 itself
++        // when the trampoline returns the struct by value (see TrampolineHelpers.NativeReturnType)
++        if (TrampolineHelpers.IsArm64)
++        {
++            return false;
++        }
++
+         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+         {
+             // https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170#return-values
+@@ -213,7 +220,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
+         var paramStartIndex = 0;
+ 
+         var managedReturnType = AccessTools.GetReturnedType(Original);
+-        var unmanagedReturnType = managedReturnType.NativeType();
++        var unmanagedReturnType = managedReturnType.NativeReturnType();
+ 
+         var returnSize = IntPtr.Size;
+ 
+@@ -327,6 +334,14 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
+                 // Return the same pointer to the return buffer
+                 il.Emit(OpCodes.Ldarg_0);
+             }
++            else if (isReturnValueType && unmanagedReturnType != typeof(IntPtr))
++            {
++                // The struct is returned by value, so copy it out of the boxed object
++                il.Emit(OpCodes.Ldloc, managedReturnVariable);
++                il.Emit(OpCodes.Call, ObjectBaseToPtrNotNullMethodInfo);
++                EmitUnbox(il);
++                il.Emit(OpCodes.Ldobj, unmanagedReturnType);
++            }
+             else
+             {
+                 il.Emit(OpCodes.Ldloc, managedReturnVariable);
+@@ -376,6 +391,12 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
+         {
+             var classPtr = Il2CppClassPointerStore.GetNativeClassPointer(managedParamType);
+ 
++            // A struct passed by reference arrives as a pointer to its data, so load the argument itself;
++            // one passed by value (x86, and up to 16 bytes on ARM64) arrives as its bytes, so load their address
++            var loadStructData = TrampolineHelpers.IsStructWrapperPassedByValue(managedParamType)
++                ? OpCodes.Ldarga_S
++                : OpCodes.Ldarg;
++
+             // il2cpp_value_box uses .NET boxing semantics which boxes Nullable<T> as just T,
+             // losing the HasValue field. Manually box Nullable<T> to preserve full data.
+             bool isNullable = managedParamType.IsGenericType &&
+@@ -391,7 +412,7 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
+                 il.Emit(OpCodes.Call, AccessTools.Method(typeof(IL2CPP), nameof(IL2CPP.il2cpp_object_new)));
+                 var objLocal = il.DeclareLocal(typeof(IntPtr));
+                 il.Emit(OpCodes.Stloc, objLocal);
+-                il.Emit(Environment.Is64BitProcess ? OpCodes.Ldarg : OpCodes.Ldarga_S, argIndex);
++                il.Emit(loadStructData, argIndex);
+                 il.Emit(OpCodes.Ldloc, objLocal);
+                 il.Emit(OpCodes.Call, AccessTools.Method(typeof(IL2CPP), nameof(IL2CPP.il2cpp_object_unbox)));
+                 il.Emit(OpCodes.Ldc_I4, (int)valueSize);
+@@ -403,9 +424,8 @@ internal unsafe class Il2CppDetourMethodPatcher : MethodPatcher
+                 // Box struct into object first before conversion
+                 il.Emit(OpCodes.Ldc_I8, classPtr.ToInt64());
+                 il.Emit(OpCodes.Conv_I);
+-                // On x64, struct is always a pointer but it is a non-pointer on x86
+                 // We don't handle byref structs on x86 yet but we're yet to encounter those
+-                il.Emit(Environment.Is64BitProcess ? OpCodes.Ldarg : OpCodes.Ldarga_S, argIndex);
++                il.Emit(loadStructData, argIndex);
+                 il.Emit(OpCodes.Call,
+                     AccessTools.Method(typeof(IL2CPP),
+                         nameof(IL2CPP.il2cpp_value_box)));
+diff --git a/Il2CppInterop.Runtime/DelegateSupport.cs b/Il2CppInterop.Runtime/DelegateSupport.cs
+index 5299bef..908931e 100644
+--- a/Il2CppInterop.Runtime/DelegateSupport.cs
++++ b/Il2CppInterop.Runtime/DelegateSupport.cs
+@@ -66,7 +66,7 @@ public static class DelegateSupport
+         newType.DefineMethod("Invoke",
+             MethodAttributes.HideBySig | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Public,
+             CallingConventions.HasThis,
+-            managedMethodInner.ReturnType.NativeType(),
++            managedMethodInner.ReturnType.NativeReturnType(),
+             parameterTypes).SetImplementationFlags(MethodImplAttributes.CodeTypeMask);
+ 
+         newType.DefineMethod("BeginInvoke",
+@@ -79,7 +79,7 @@ public static class DelegateSupport
+         newType.DefineMethod("EndInvoke",
+             MethodAttributes.HideBySig | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Public,
+             CallingConventions.HasThis,
+-            managedMethodInner.ReturnType.NativeType(),
++            managedMethodInner.ReturnType.NativeReturnType(),
+             new[] { typeof(IAsyncResult) }).SetImplementationFlags(MethodImplAttributes.CodeTypeMask);
+ 
+         return newType.CreateType();
+@@ -114,7 +114,7 @@ public static class DelegateSupport
+     private static Delegate GenerateNativeToManagedTrampoline(Il2CppSystem.Reflection.MethodInfo nativeMethod,
+         MethodInfo managedMethod, MethodSignature signature)
+     {
+-        var returnType = managedMethod.ReturnType.NativeType();
++        var returnType = managedMethod.ReturnType.NativeReturnType();
+ 
+         var managedParameters = managedMethod.GetParameters();
+         var nativeParameters = nativeMethod.GetParameters();
+@@ -142,6 +142,17 @@ public static class DelegateSupport
+         {
+             var parameterType = managedParameters[i].ParameterType;
+ 
++            if (parameterType.IsSubclassOf(typeof(ValueType)) && TrampolineHelpers.IsStructWrapperPassedByValue(parameterType))
++            {
++                // The struct arrived as its bytes, so box a copy of them for the wrapper
++                bodyBuilder.Emit(OpCodes.Ldc_I8, Il2CppClassPointerStore.GetNativeClassPointer(parameterType).ToInt64());
++                bodyBuilder.Emit(OpCodes.Conv_I);
++                bodyBuilder.Emit(OpCodes.Ldarga, (short)(i + 1));
++                bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_value_box))!);
++                bodyBuilder.Emit(OpCodes.Newobj, parameterType.GetConstructor(new[] { typeof(IntPtr) })!);
++                continue;
++            }
++
+             bodyBuilder.Emit(OpCodes.Ldarg, i + 1);
+             if (parameterType == typeof(string))
+             {
+@@ -167,6 +178,10 @@ public static class DelegateSupport
+         {
+             bodyBuilder.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.ManagedStringToIl2Cpp))!);
+         }
++        else if (managedMethod.ReturnType.IsSubclassOf(typeof(ValueType)) && returnType != typeof(IntPtr))
++        {
++            ClassInjector.EmitReturnStructWrapperByValue(bodyBuilder, returnType);
++        }
+         else if (!managedMethod.ReturnType.IsValueType)
+         {
+             var labelNull = bodyBuilder.DefineLabel();
+@@ -347,7 +362,7 @@ public static class DelegateSupport
+ 
+             var hashCode = new HashCode();
+ 
+-            hashCode.Add(methodInfo.ReturnType.NativeType());
++            hashCode.Add(methodInfo.ReturnType.NativeReturnType());
+             if (hasThis) hashCode.Add(methodInfo.DeclaringType.NativeType());
+             foreach (var parameterInfo in methodInfo.GetParameters())
+             {
+diff --git a/Il2CppInterop.Runtime/Injection/ClassInjector.cs b/Il2CppInterop.Runtime/Injection/ClassInjector.cs
+index 9fb5d8f..d1a72ea 100644
+--- a/Il2CppInterop.Runtime/Injection/ClassInjector.cs
++++ b/Il2CppInterop.Runtime/Injection/ClassInjector.cs
+@@ -906,7 +906,7 @@ public static unsafe partial class ClassInjector
+         }
+ 
+         body.Emit(OpCodes.Ldarg_0);
+-        body.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, monoMethod.ReturnType.NativeType(),
++        body.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, monoMethod.ReturnType.NativeReturnType(),
+             new[] { typeof(IntPtr) }.Concat(monoMethod.GetParameters().Select(it => it.ParameterType.NativeType()))
+                 .ToArray());
+ 
+@@ -914,7 +914,7 @@ public static unsafe partial class ClassInjector
+         {
+             if (monoMethod.ReturnType != typeof(void))
+             {
+-                var returnValue = body.DeclareLocal(monoMethod.ReturnType.NativeType());
++                var returnValue = body.DeclareLocal(monoMethod.ReturnType.NativeReturnType());
+                 body.Emit(OpCodes.Stloc, returnValue);
+                 body.Emit(OpCodes.Ldarg_S, (byte)4);
+                 body.Emit(OpCodes.Ldloc, returnValue);
+@@ -938,6 +938,17 @@ public static unsafe partial class ClassInjector
+                 body.Emit(OpCodes.Ldloca, returnValue);
+                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_value_box))!);
+             }
++            else if (monoMethod.ReturnType.IsSubclassOf(typeof(ValueType)) &&
++                     monoMethod.ReturnType.NativeReturnType() != typeof(IntPtr))
++            {
++                // The struct came back by value, so box it for the caller
++                var returnValue = body.DeclareLocal(monoMethod.ReturnType.NativeReturnType());
++                body.Emit(OpCodes.Stloc, returnValue);
++                body.Emit(OpCodes.Ldc_I8, Il2CppClassPointerStore.GetNativeClassPointer(monoMethod.ReturnType).ToInt64());
++                body.Emit(OpCodes.Conv_I);
++                body.Emit(OpCodes.Ldloca, returnValue);
++                body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_value_box))!);
++            }
+         }
+ 
+         body.Emit(OpCodes.Ret);
+@@ -980,10 +991,12 @@ public static unsafe partial class ClassInjector
+         var managedParameters = new[] { monoMethod.DeclaringType }
+             .Concat(monoMethod.GetParameters().Select(it => it.ParameterType)).ToArray();
+ 
++        var nativeReturnType = monoMethod.ReturnType.NativeReturnType();
++
+         var method = new DynamicMethod(
+             "Trampoline_" + ExtractSignature(monoMethod) + monoMethod.DeclaringType + monoMethod.Name,
+             MethodAttributes.Static | MethodAttributes.Public, CallingConventions.Standard,
+-            monoMethod.ReturnType.NativeType(), nativeParameterTypes,
++            nativeReturnType, nativeParameterTypes,
+             monoMethod.DeclaringType, true);
+ 
+         var signature = new DelegateSupport.MethodSignature(monoMethod, true);
+@@ -1007,7 +1020,8 @@ public static unsafe partial class ClassInjector
+             {
+                 body.Emit(OpCodes.Ldc_I8, Il2CppClassPointerStore.GetNativeClassPointer(parameter).ToInt64());
+                 body.Emit(OpCodes.Conv_I);
+-                body.Emit(Environment.Is64BitProcess ? OpCodes.Ldarg : OpCodes.Ldarga_S, i);
++                // A struct passed by value arrives as its bytes, so box from their address; otherwise it's already a pointer
++                body.Emit(TrampolineHelpers.IsStructWrapperPassedByValue(parameter) ? OpCodes.Ldarga : OpCodes.Ldarg, (short)i);
+                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_value_box)));
+             }
+             else
+@@ -1105,6 +1119,8 @@ public static unsafe partial class ClassInjector
+             body.Emit(OpCodes.Ldloc, managedReturnVariable);
+             if (monoMethod.ReturnType == typeof(string))
+                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.ManagedStringToIl2Cpp))!);
++            else if (monoMethod.ReturnType.IsSubclassOf(typeof(ValueType)) && nativeReturnType != typeof(IntPtr))
++                EmitReturnStructWrapperByValue(body, nativeReturnType);
+             else if (!monoMethod.ReturnType.IsValueType)
+                 body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtr))!);
+         }
+@@ -1116,6 +1132,14 @@ public static unsafe partial class ClassInjector
+         return @delegate;
+     }
+ 
++    // Replaces the struct wrapper on the stack with a copy of the struct's bytes, for returning it by value
++    internal static void EmitReturnStructWrapperByValue(ILGenerator body, Type nativeReturnType)
++    {
++        body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.Il2CppObjectBaseToPtrNotNull))!);
++        body.Emit(OpCodes.Call, typeof(IL2CPP).GetMethod(nameof(IL2CPP.il2cpp_object_unbox))!);
++        body.Emit(OpCodes.Ldobj, nativeReturnType);
++    }
++
+     private static void LogError(string message)
+     {
+         Logger.Instance.LogError("{Message}", message);
+diff --git a/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs b/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs
+index e2526e8..8454fab 100644
+--- a/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs
++++ b/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs
+@@ -2,6 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using System.Reflection;
+ using System.Reflection.Emit;
++using System.Runtime.InteropServices;
+ using Il2CppInterop.Runtime.InteropTypes;
+ 
+ namespace Il2CppInterop.Runtime.Injection;
+@@ -28,6 +29,47 @@ internal static class TrampolineHelpers
+         return _fixedStructCache[size] = type;
+     }
+ 
++    internal static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
++
++    // AAPCS64 passes composites of up to 16 bytes in registers and copies larger ones to memory, passing a pointer
++    private const int Arm64MaxRegisterStructSize = 16;
++
++    internal static int GetValueTypeSize(Type managedType)
++    {
++        uint align = 0;
++        return IL2CPP.il2cpp_class_value_size(Il2CppClassPointerStore.GetNativeClassPointer(managedType), ref align);
++    }
++
++    /// <summary>
++    /// Whether native code passes a by-value struct wrapper (a subclass of Il2CppSystem.ValueType) as the struct's bytes,
++    /// rather than as a pointer to them
++    /// </summary>
++    internal static bool IsStructWrapperPassedByValue(Type managedType)
++    {
++        // x86 passes structs on the stack
++        if (!Environment.Is64BitProcess)
++            return true;
++
++        if (IsArm64)
++            return GetValueTypeSize(managedType) <= Arm64MaxRegisterStructSize;
++
++        // Win64 passes structs that aren't 1, 2, 4 or 8 bytes by reference, and IL2CPP's struct wrappers are treated that way
++        return false;
++    }
++
++    /// <summary>
++    /// The type native code returns for a managed return type. On ARM64 a struct wrapper is returned as its bytes:
++    /// up to 16 bytes come back in x0/x1, and larger ones go through the buffer the caller passes in x8, which CoreCLR
++    /// fills in itself when the method's return type is a struct of that size
++    /// </summary>
++    internal static Type NativeReturnType(this Type managedType)
++    {
++        if (IsArm64 && managedType.IsSubclassOf(typeof(Il2CppSystem.ValueType)))
++            return GetFixedSizeStructType(GetValueTypeSize(managedType));
++
++        return managedType.NativeType();
++    }
++
+     internal static Type NativeType(this Type managedType)
+     {
+         if (managedType.IsByRef)
+@@ -45,12 +87,10 @@ internal static class TrampolineHelpers
+                 return typeof(IntPtr*);
+             }
+         }
+-        else if (managedType.IsSubclassOf(typeof(Il2CppSystem.ValueType)) && !Environment.Is64BitProcess)
++        else if (managedType.IsSubclassOf(typeof(Il2CppSystem.ValueType)) && IsStructWrapperPassedByValue(managedType))
+         {
+-            // Struct that's passed on the stack => handle as general struct
+-            uint align = 0;
+-            var fixedSize = IL2CPP.il2cpp_class_value_size(Il2CppClassPointerStore.GetNativeClassPointer(managedType), ref align);
+-            return GetFixedSizeStructType(fixedSize);
++            // Struct that's passed on the stack or in registers => handle as general struct
++            return GetFixedSizeStructType(GetValueTypeSize(managedType));
+         }
+         else if (managedType == typeof(string) || managedType.IsSubclassOf(typeof(Il2CppObjectBase))) // General reference type
+         {
+diff --git a/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs b/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs
+index 8454fab..2b54f31 100644
+--- a/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs
++++ b/Il2CppInterop.Runtime/Injection/TrampolineHelpers.cs
+@@ -13,8 +13,529 @@ internal static class TrampolineHelpers
+     private static ModuleBuilder _fixedStructModuleBuilder;
+     private static readonly Dictionary<int, Type> _fixedStructCache = new();
+ 
++    [StructLayout(LayoutKind.Sequential, Size = 1)] private struct FixedSizeStruct1 { }
++    [StructLayout(LayoutKind.Sequential, Size = 2)] private struct FixedSizeStruct2 { }
++    [StructLayout(LayoutKind.Sequential, Size = 3)] private struct FixedSizeStruct3 { }
++    [StructLayout(LayoutKind.Sequential, Size = 4)] private struct FixedSizeStruct4 { }
++    [StructLayout(LayoutKind.Sequential, Size = 5)] private struct FixedSizeStruct5 { }
++    [StructLayout(LayoutKind.Sequential, Size = 6)] private struct FixedSizeStruct6 { }
++    [StructLayout(LayoutKind.Sequential, Size = 7)] private struct FixedSizeStruct7 { }
++    [StructLayout(LayoutKind.Sequential, Size = 8)] private struct FixedSizeStruct8 { }
++    [StructLayout(LayoutKind.Sequential, Size = 9)] private struct FixedSizeStruct9 { }
++    [StructLayout(LayoutKind.Sequential, Size = 10)] private struct FixedSizeStruct10 { }
++    [StructLayout(LayoutKind.Sequential, Size = 11)] private struct FixedSizeStruct11 { }
++    [StructLayout(LayoutKind.Sequential, Size = 12)] private struct FixedSizeStruct12 { }
++    [StructLayout(LayoutKind.Sequential, Size = 13)] private struct FixedSizeStruct13 { }
++    [StructLayout(LayoutKind.Sequential, Size = 14)] private struct FixedSizeStruct14 { }
++    [StructLayout(LayoutKind.Sequential, Size = 15)] private struct FixedSizeStruct15 { }
++    [StructLayout(LayoutKind.Sequential, Size = 16)] private struct FixedSizeStruct16 { }
++    [StructLayout(LayoutKind.Sequential, Size = 17)] private struct FixedSizeStruct17 { }
++    [StructLayout(LayoutKind.Sequential, Size = 18)] private struct FixedSizeStruct18 { }
++    [StructLayout(LayoutKind.Sequential, Size = 19)] private struct FixedSizeStruct19 { }
++    [StructLayout(LayoutKind.Sequential, Size = 20)] private struct FixedSizeStruct20 { }
++    [StructLayout(LayoutKind.Sequential, Size = 21)] private struct FixedSizeStruct21 { }
++    [StructLayout(LayoutKind.Sequential, Size = 22)] private struct FixedSizeStruct22 { }
++    [StructLayout(LayoutKind.Sequential, Size = 23)] private struct FixedSizeStruct23 { }
++    [StructLayout(LayoutKind.Sequential, Size = 24)] private struct FixedSizeStruct24 { }
++    [StructLayout(LayoutKind.Sequential, Size = 25)] private struct FixedSizeStruct25 { }
++    [StructLayout(LayoutKind.Sequential, Size = 26)] private struct FixedSizeStruct26 { }
++    [StructLayout(LayoutKind.Sequential, Size = 27)] private struct FixedSizeStruct27 { }
++    [StructLayout(LayoutKind.Sequential, Size = 28)] private struct FixedSizeStruct28 { }
++    [StructLayout(LayoutKind.Sequential, Size = 29)] private struct FixedSizeStruct29 { }
++    [StructLayout(LayoutKind.Sequential, Size = 30)] private struct FixedSizeStruct30 { }
++    [StructLayout(LayoutKind.Sequential, Size = 31)] private struct FixedSizeStruct31 { }
++    [StructLayout(LayoutKind.Sequential, Size = 32)] private struct FixedSizeStruct32 { }
++    [StructLayout(LayoutKind.Sequential, Size = 33)] private struct FixedSizeStruct33 { }
++    [StructLayout(LayoutKind.Sequential, Size = 34)] private struct FixedSizeStruct34 { }
++    [StructLayout(LayoutKind.Sequential, Size = 35)] private struct FixedSizeStruct35 { }
++    [StructLayout(LayoutKind.Sequential, Size = 36)] private struct FixedSizeStruct36 { }
++    [StructLayout(LayoutKind.Sequential, Size = 37)] private struct FixedSizeStruct37 { }
++    [StructLayout(LayoutKind.Sequential, Size = 38)] private struct FixedSizeStruct38 { }
++    [StructLayout(LayoutKind.Sequential, Size = 39)] private struct FixedSizeStruct39 { }
++    [StructLayout(LayoutKind.Sequential, Size = 40)] private struct FixedSizeStruct40 { }
++    [StructLayout(LayoutKind.Sequential, Size = 41)] private struct FixedSizeStruct41 { }
++    [StructLayout(LayoutKind.Sequential, Size = 42)] private struct FixedSizeStruct42 { }
++    [StructLayout(LayoutKind.Sequential, Size = 43)] private struct FixedSizeStruct43 { }
++    [StructLayout(LayoutKind.Sequential, Size = 44)] private struct FixedSizeStruct44 { }
++    [StructLayout(LayoutKind.Sequential, Size = 45)] private struct FixedSizeStruct45 { }
++    [StructLayout(LayoutKind.Sequential, Size = 46)] private struct FixedSizeStruct46 { }
++    [StructLayout(LayoutKind.Sequential, Size = 47)] private struct FixedSizeStruct47 { }
++    [StructLayout(LayoutKind.Sequential, Size = 48)] private struct FixedSizeStruct48 { }
++    [StructLayout(LayoutKind.Sequential, Size = 49)] private struct FixedSizeStruct49 { }
++    [StructLayout(LayoutKind.Sequential, Size = 50)] private struct FixedSizeStruct50 { }
++    [StructLayout(LayoutKind.Sequential, Size = 51)] private struct FixedSizeStruct51 { }
++    [StructLayout(LayoutKind.Sequential, Size = 52)] private struct FixedSizeStruct52 { }
++    [StructLayout(LayoutKind.Sequential, Size = 53)] private struct FixedSizeStruct53 { }
++    [StructLayout(LayoutKind.Sequential, Size = 54)] private struct FixedSizeStruct54 { }
++    [StructLayout(LayoutKind.Sequential, Size = 55)] private struct FixedSizeStruct55 { }
++    [StructLayout(LayoutKind.Sequential, Size = 56)] private struct FixedSizeStruct56 { }
++    [StructLayout(LayoutKind.Sequential, Size = 57)] private struct FixedSizeStruct57 { }
++    [StructLayout(LayoutKind.Sequential, Size = 58)] private struct FixedSizeStruct58 { }
++    [StructLayout(LayoutKind.Sequential, Size = 59)] private struct FixedSizeStruct59 { }
++    [StructLayout(LayoutKind.Sequential, Size = 60)] private struct FixedSizeStruct60 { }
++    [StructLayout(LayoutKind.Sequential, Size = 61)] private struct FixedSizeStruct61 { }
++    [StructLayout(LayoutKind.Sequential, Size = 62)] private struct FixedSizeStruct62 { }
++    [StructLayout(LayoutKind.Sequential, Size = 63)] private struct FixedSizeStruct63 { }
++    [StructLayout(LayoutKind.Sequential, Size = 64)] private struct FixedSizeStruct64 { }
++    [StructLayout(LayoutKind.Sequential, Size = 65)] private struct FixedSizeStruct65 { }
++    [StructLayout(LayoutKind.Sequential, Size = 66)] private struct FixedSizeStruct66 { }
++    [StructLayout(LayoutKind.Sequential, Size = 67)] private struct FixedSizeStruct67 { }
++    [StructLayout(LayoutKind.Sequential, Size = 68)] private struct FixedSizeStruct68 { }
++    [StructLayout(LayoutKind.Sequential, Size = 69)] private struct FixedSizeStruct69 { }
++    [StructLayout(LayoutKind.Sequential, Size = 70)] private struct FixedSizeStruct70 { }
++    [StructLayout(LayoutKind.Sequential, Size = 71)] private struct FixedSizeStruct71 { }
++    [StructLayout(LayoutKind.Sequential, Size = 72)] private struct FixedSizeStruct72 { }
++    [StructLayout(LayoutKind.Sequential, Size = 73)] private struct FixedSizeStruct73 { }
++    [StructLayout(LayoutKind.Sequential, Size = 74)] private struct FixedSizeStruct74 { }
++    [StructLayout(LayoutKind.Sequential, Size = 75)] private struct FixedSizeStruct75 { }
++    [StructLayout(LayoutKind.Sequential, Size = 76)] private struct FixedSizeStruct76 { }
++    [StructLayout(LayoutKind.Sequential, Size = 77)] private struct FixedSizeStruct77 { }
++    [StructLayout(LayoutKind.Sequential, Size = 78)] private struct FixedSizeStruct78 { }
++    [StructLayout(LayoutKind.Sequential, Size = 79)] private struct FixedSizeStruct79 { }
++    [StructLayout(LayoutKind.Sequential, Size = 80)] private struct FixedSizeStruct80 { }
++    [StructLayout(LayoutKind.Sequential, Size = 81)] private struct FixedSizeStruct81 { }
++    [StructLayout(LayoutKind.Sequential, Size = 82)] private struct FixedSizeStruct82 { }
++    [StructLayout(LayoutKind.Sequential, Size = 83)] private struct FixedSizeStruct83 { }
++    [StructLayout(LayoutKind.Sequential, Size = 84)] private struct FixedSizeStruct84 { }
++    [StructLayout(LayoutKind.Sequential, Size = 85)] private struct FixedSizeStruct85 { }
++    [StructLayout(LayoutKind.Sequential, Size = 86)] private struct FixedSizeStruct86 { }
++    [StructLayout(LayoutKind.Sequential, Size = 87)] private struct FixedSizeStruct87 { }
++    [StructLayout(LayoutKind.Sequential, Size = 88)] private struct FixedSizeStruct88 { }
++    [StructLayout(LayoutKind.Sequential, Size = 89)] private struct FixedSizeStruct89 { }
++    [StructLayout(LayoutKind.Sequential, Size = 90)] private struct FixedSizeStruct90 { }
++    [StructLayout(LayoutKind.Sequential, Size = 91)] private struct FixedSizeStruct91 { }
++    [StructLayout(LayoutKind.Sequential, Size = 92)] private struct FixedSizeStruct92 { }
++    [StructLayout(LayoutKind.Sequential, Size = 93)] private struct FixedSizeStruct93 { }
++    [StructLayout(LayoutKind.Sequential, Size = 94)] private struct FixedSizeStruct94 { }
++    [StructLayout(LayoutKind.Sequential, Size = 95)] private struct FixedSizeStruct95 { }
++    [StructLayout(LayoutKind.Sequential, Size = 96)] private struct FixedSizeStruct96 { }
++    [StructLayout(LayoutKind.Sequential, Size = 97)] private struct FixedSizeStruct97 { }
++    [StructLayout(LayoutKind.Sequential, Size = 98)] private struct FixedSizeStruct98 { }
++    [StructLayout(LayoutKind.Sequential, Size = 99)] private struct FixedSizeStruct99 { }
++    [StructLayout(LayoutKind.Sequential, Size = 100)] private struct FixedSizeStruct100 { }
++    [StructLayout(LayoutKind.Sequential, Size = 101)] private struct FixedSizeStruct101 { }
++    [StructLayout(LayoutKind.Sequential, Size = 102)] private struct FixedSizeStruct102 { }
++    [StructLayout(LayoutKind.Sequential, Size = 103)] private struct FixedSizeStruct103 { }
++    [StructLayout(LayoutKind.Sequential, Size = 104)] private struct FixedSizeStruct104 { }
++    [StructLayout(LayoutKind.Sequential, Size = 105)] private struct FixedSizeStruct105 { }
++    [StructLayout(LayoutKind.Sequential, Size = 106)] private struct FixedSizeStruct106 { }
++    [StructLayout(LayoutKind.Sequential, Size = 107)] private struct FixedSizeStruct107 { }
++    [StructLayout(LayoutKind.Sequential, Size = 108)] private struct FixedSizeStruct108 { }
++    [StructLayout(LayoutKind.Sequential, Size = 109)] private struct FixedSizeStruct109 { }
++    [StructLayout(LayoutKind.Sequential, Size = 110)] private struct FixedSizeStruct110 { }
++    [StructLayout(LayoutKind.Sequential, Size = 111)] private struct FixedSizeStruct111 { }
++    [StructLayout(LayoutKind.Sequential, Size = 112)] private struct FixedSizeStruct112 { }
++    [StructLayout(LayoutKind.Sequential, Size = 113)] private struct FixedSizeStruct113 { }
++    [StructLayout(LayoutKind.Sequential, Size = 114)] private struct FixedSizeStruct114 { }
++    [StructLayout(LayoutKind.Sequential, Size = 115)] private struct FixedSizeStruct115 { }
++    [StructLayout(LayoutKind.Sequential, Size = 116)] private struct FixedSizeStruct116 { }
++    [StructLayout(LayoutKind.Sequential, Size = 117)] private struct FixedSizeStruct117 { }
++    [StructLayout(LayoutKind.Sequential, Size = 118)] private struct FixedSizeStruct118 { }
++    [StructLayout(LayoutKind.Sequential, Size = 119)] private struct FixedSizeStruct119 { }
++    [StructLayout(LayoutKind.Sequential, Size = 120)] private struct FixedSizeStruct120 { }
++    [StructLayout(LayoutKind.Sequential, Size = 121)] private struct FixedSizeStruct121 { }
++    [StructLayout(LayoutKind.Sequential, Size = 122)] private struct FixedSizeStruct122 { }
++    [StructLayout(LayoutKind.Sequential, Size = 123)] private struct FixedSizeStruct123 { }
++    [StructLayout(LayoutKind.Sequential, Size = 124)] private struct FixedSizeStruct124 { }
++    [StructLayout(LayoutKind.Sequential, Size = 125)] private struct FixedSizeStruct125 { }
++    [StructLayout(LayoutKind.Sequential, Size = 126)] private struct FixedSizeStruct126 { }
++    [StructLayout(LayoutKind.Sequential, Size = 127)] private struct FixedSizeStruct127 { }
++    [StructLayout(LayoutKind.Sequential, Size = 128)] private struct FixedSizeStruct128 { }
++    [StructLayout(LayoutKind.Sequential, Size = 129)] private struct FixedSizeStruct129 { }
++    [StructLayout(LayoutKind.Sequential, Size = 130)] private struct FixedSizeStruct130 { }
++    [StructLayout(LayoutKind.Sequential, Size = 131)] private struct FixedSizeStruct131 { }
++    [StructLayout(LayoutKind.Sequential, Size = 132)] private struct FixedSizeStruct132 { }
++    [StructLayout(LayoutKind.Sequential, Size = 133)] private struct FixedSizeStruct133 { }
++    [StructLayout(LayoutKind.Sequential, Size = 134)] private struct FixedSizeStruct134 { }
++    [StructLayout(LayoutKind.Sequential, Size = 135)] private struct FixedSizeStruct135 { }
++    [StructLayout(LayoutKind.Sequential, Size = 136)] private struct FixedSizeStruct136 { }
++    [StructLayout(LayoutKind.Sequential, Size = 137)] private struct FixedSizeStruct137 { }
++    [StructLayout(LayoutKind.Sequential, Size = 138)] private struct FixedSizeStruct138 { }
++    [StructLayout(LayoutKind.Sequential, Size = 139)] private struct FixedSizeStruct139 { }
++    [StructLayout(LayoutKind.Sequential, Size = 140)] private struct FixedSizeStruct140 { }
++    [StructLayout(LayoutKind.Sequential, Size = 141)] private struct FixedSizeStruct141 { }
++    [StructLayout(LayoutKind.Sequential, Size = 142)] private struct FixedSizeStruct142 { }
++    [StructLayout(LayoutKind.Sequential, Size = 143)] private struct FixedSizeStruct143 { }
++    [StructLayout(LayoutKind.Sequential, Size = 144)] private struct FixedSizeStruct144 { }
++    [StructLayout(LayoutKind.Sequential, Size = 145)] private struct FixedSizeStruct145 { }
++    [StructLayout(LayoutKind.Sequential, Size = 146)] private struct FixedSizeStruct146 { }
++    [StructLayout(LayoutKind.Sequential, Size = 147)] private struct FixedSizeStruct147 { }
++    [StructLayout(LayoutKind.Sequential, Size = 148)] private struct FixedSizeStruct148 { }
++    [StructLayout(LayoutKind.Sequential, Size = 149)] private struct FixedSizeStruct149 { }
++    [StructLayout(LayoutKind.Sequential, Size = 150)] private struct FixedSizeStruct150 { }
++    [StructLayout(LayoutKind.Sequential, Size = 151)] private struct FixedSizeStruct151 { }
++    [StructLayout(LayoutKind.Sequential, Size = 152)] private struct FixedSizeStruct152 { }
++    [StructLayout(LayoutKind.Sequential, Size = 153)] private struct FixedSizeStruct153 { }
++    [StructLayout(LayoutKind.Sequential, Size = 154)] private struct FixedSizeStruct154 { }
++    [StructLayout(LayoutKind.Sequential, Size = 155)] private struct FixedSizeStruct155 { }
++    [StructLayout(LayoutKind.Sequential, Size = 156)] private struct FixedSizeStruct156 { }
++    [StructLayout(LayoutKind.Sequential, Size = 157)] private struct FixedSizeStruct157 { }
++    [StructLayout(LayoutKind.Sequential, Size = 158)] private struct FixedSizeStruct158 { }
++    [StructLayout(LayoutKind.Sequential, Size = 159)] private struct FixedSizeStruct159 { }
++    [StructLayout(LayoutKind.Sequential, Size = 160)] private struct FixedSizeStruct160 { }
++    [StructLayout(LayoutKind.Sequential, Size = 161)] private struct FixedSizeStruct161 { }
++    [StructLayout(LayoutKind.Sequential, Size = 162)] private struct FixedSizeStruct162 { }
++    [StructLayout(LayoutKind.Sequential, Size = 163)] private struct FixedSizeStruct163 { }
++    [StructLayout(LayoutKind.Sequential, Size = 164)] private struct FixedSizeStruct164 { }
++    [StructLayout(LayoutKind.Sequential, Size = 165)] private struct FixedSizeStruct165 { }
++    [StructLayout(LayoutKind.Sequential, Size = 166)] private struct FixedSizeStruct166 { }
++    [StructLayout(LayoutKind.Sequential, Size = 167)] private struct FixedSizeStruct167 { }
++    [StructLayout(LayoutKind.Sequential, Size = 168)] private struct FixedSizeStruct168 { }
++    [StructLayout(LayoutKind.Sequential, Size = 169)] private struct FixedSizeStruct169 { }
++    [StructLayout(LayoutKind.Sequential, Size = 170)] private struct FixedSizeStruct170 { }
++    [StructLayout(LayoutKind.Sequential, Size = 171)] private struct FixedSizeStruct171 { }
++    [StructLayout(LayoutKind.Sequential, Size = 172)] private struct FixedSizeStruct172 { }
++    [StructLayout(LayoutKind.Sequential, Size = 173)] private struct FixedSizeStruct173 { }
++    [StructLayout(LayoutKind.Sequential, Size = 174)] private struct FixedSizeStruct174 { }
++    [StructLayout(LayoutKind.Sequential, Size = 175)] private struct FixedSizeStruct175 { }
++    [StructLayout(LayoutKind.Sequential, Size = 176)] private struct FixedSizeStruct176 { }
++    [StructLayout(LayoutKind.Sequential, Size = 177)] private struct FixedSizeStruct177 { }
++    [StructLayout(LayoutKind.Sequential, Size = 178)] private struct FixedSizeStruct178 { }
++    [StructLayout(LayoutKind.Sequential, Size = 179)] private struct FixedSizeStruct179 { }
++    [StructLayout(LayoutKind.Sequential, Size = 180)] private struct FixedSizeStruct180 { }
++    [StructLayout(LayoutKind.Sequential, Size = 181)] private struct FixedSizeStruct181 { }
++    [StructLayout(LayoutKind.Sequential, Size = 182)] private struct FixedSizeStruct182 { }
++    [StructLayout(LayoutKind.Sequential, Size = 183)] private struct FixedSizeStruct183 { }
++    [StructLayout(LayoutKind.Sequential, Size = 184)] private struct FixedSizeStruct184 { }
++    [StructLayout(LayoutKind.Sequential, Size = 185)] private struct FixedSizeStruct185 { }
++    [StructLayout(LayoutKind.Sequential, Size = 186)] private struct FixedSizeStruct186 { }
++    [StructLayout(LayoutKind.Sequential, Size = 187)] private struct FixedSizeStruct187 { }
++    [StructLayout(LayoutKind.Sequential, Size = 188)] private struct FixedSizeStruct188 { }
++    [StructLayout(LayoutKind.Sequential, Size = 189)] private struct FixedSizeStruct189 { }
++    [StructLayout(LayoutKind.Sequential, Size = 190)] private struct FixedSizeStruct190 { }
++    [StructLayout(LayoutKind.Sequential, Size = 191)] private struct FixedSizeStruct191 { }
++    [StructLayout(LayoutKind.Sequential, Size = 192)] private struct FixedSizeStruct192 { }
++    [StructLayout(LayoutKind.Sequential, Size = 193)] private struct FixedSizeStruct193 { }
++    [StructLayout(LayoutKind.Sequential, Size = 194)] private struct FixedSizeStruct194 { }
++    [StructLayout(LayoutKind.Sequential, Size = 195)] private struct FixedSizeStruct195 { }
++    [StructLayout(LayoutKind.Sequential, Size = 196)] private struct FixedSizeStruct196 { }
++    [StructLayout(LayoutKind.Sequential, Size = 197)] private struct FixedSizeStruct197 { }
++    [StructLayout(LayoutKind.Sequential, Size = 198)] private struct FixedSizeStruct198 { }
++    [StructLayout(LayoutKind.Sequential, Size = 199)] private struct FixedSizeStruct199 { }
++    [StructLayout(LayoutKind.Sequential, Size = 200)] private struct FixedSizeStruct200 { }
++    [StructLayout(LayoutKind.Sequential, Size = 201)] private struct FixedSizeStruct201 { }
++    [StructLayout(LayoutKind.Sequential, Size = 202)] private struct FixedSizeStruct202 { }
++    [StructLayout(LayoutKind.Sequential, Size = 203)] private struct FixedSizeStruct203 { }
++    [StructLayout(LayoutKind.Sequential, Size = 204)] private struct FixedSizeStruct204 { }
++    [StructLayout(LayoutKind.Sequential, Size = 205)] private struct FixedSizeStruct205 { }
++    [StructLayout(LayoutKind.Sequential, Size = 206)] private struct FixedSizeStruct206 { }
++    [StructLayout(LayoutKind.Sequential, Size = 207)] private struct FixedSizeStruct207 { }
++    [StructLayout(LayoutKind.Sequential, Size = 208)] private struct FixedSizeStruct208 { }
++    [StructLayout(LayoutKind.Sequential, Size = 209)] private struct FixedSizeStruct209 { }
++    [StructLayout(LayoutKind.Sequential, Size = 210)] private struct FixedSizeStruct210 { }
++    [StructLayout(LayoutKind.Sequential, Size = 211)] private struct FixedSizeStruct211 { }
++    [StructLayout(LayoutKind.Sequential, Size = 212)] private struct FixedSizeStruct212 { }
++    [StructLayout(LayoutKind.Sequential, Size = 213)] private struct FixedSizeStruct213 { }
++    [StructLayout(LayoutKind.Sequential, Size = 214)] private struct FixedSizeStruct214 { }
++    [StructLayout(LayoutKind.Sequential, Size = 215)] private struct FixedSizeStruct215 { }
++    [StructLayout(LayoutKind.Sequential, Size = 216)] private struct FixedSizeStruct216 { }
++    [StructLayout(LayoutKind.Sequential, Size = 217)] private struct FixedSizeStruct217 { }
++    [StructLayout(LayoutKind.Sequential, Size = 218)] private struct FixedSizeStruct218 { }
++    [StructLayout(LayoutKind.Sequential, Size = 219)] private struct FixedSizeStruct219 { }
++    [StructLayout(LayoutKind.Sequential, Size = 220)] private struct FixedSizeStruct220 { }
++    [StructLayout(LayoutKind.Sequential, Size = 221)] private struct FixedSizeStruct221 { }
++    [StructLayout(LayoutKind.Sequential, Size = 222)] private struct FixedSizeStruct222 { }
++    [StructLayout(LayoutKind.Sequential, Size = 223)] private struct FixedSizeStruct223 { }
++    [StructLayout(LayoutKind.Sequential, Size = 224)] private struct FixedSizeStruct224 { }
++    [StructLayout(LayoutKind.Sequential, Size = 225)] private struct FixedSizeStruct225 { }
++    [StructLayout(LayoutKind.Sequential, Size = 226)] private struct FixedSizeStruct226 { }
++    [StructLayout(LayoutKind.Sequential, Size = 227)] private struct FixedSizeStruct227 { }
++    [StructLayout(LayoutKind.Sequential, Size = 228)] private struct FixedSizeStruct228 { }
++    [StructLayout(LayoutKind.Sequential, Size = 229)] private struct FixedSizeStruct229 { }
++    [StructLayout(LayoutKind.Sequential, Size = 230)] private struct FixedSizeStruct230 { }
++    [StructLayout(LayoutKind.Sequential, Size = 231)] private struct FixedSizeStruct231 { }
++    [StructLayout(LayoutKind.Sequential, Size = 232)] private struct FixedSizeStruct232 { }
++    [StructLayout(LayoutKind.Sequential, Size = 233)] private struct FixedSizeStruct233 { }
++    [StructLayout(LayoutKind.Sequential, Size = 234)] private struct FixedSizeStruct234 { }
++    [StructLayout(LayoutKind.Sequential, Size = 235)] private struct FixedSizeStruct235 { }
++    [StructLayout(LayoutKind.Sequential, Size = 236)] private struct FixedSizeStruct236 { }
++    [StructLayout(LayoutKind.Sequential, Size = 237)] private struct FixedSizeStruct237 { }
++    [StructLayout(LayoutKind.Sequential, Size = 238)] private struct FixedSizeStruct238 { }
++    [StructLayout(LayoutKind.Sequential, Size = 239)] private struct FixedSizeStruct239 { }
++    [StructLayout(LayoutKind.Sequential, Size = 240)] private struct FixedSizeStruct240 { }
++    [StructLayout(LayoutKind.Sequential, Size = 241)] private struct FixedSizeStruct241 { }
++    [StructLayout(LayoutKind.Sequential, Size = 242)] private struct FixedSizeStruct242 { }
++    [StructLayout(LayoutKind.Sequential, Size = 243)] private struct FixedSizeStruct243 { }
++    [StructLayout(LayoutKind.Sequential, Size = 244)] private struct FixedSizeStruct244 { }
++    [StructLayout(LayoutKind.Sequential, Size = 245)] private struct FixedSizeStruct245 { }
++    [StructLayout(LayoutKind.Sequential, Size = 246)] private struct FixedSizeStruct246 { }
++    [StructLayout(LayoutKind.Sequential, Size = 247)] private struct FixedSizeStruct247 { }
++    [StructLayout(LayoutKind.Sequential, Size = 248)] private struct FixedSizeStruct248 { }
++    [StructLayout(LayoutKind.Sequential, Size = 249)] private struct FixedSizeStruct249 { }
++    [StructLayout(LayoutKind.Sequential, Size = 250)] private struct FixedSizeStruct250 { }
++    [StructLayout(LayoutKind.Sequential, Size = 251)] private struct FixedSizeStruct251 { }
++    [StructLayout(LayoutKind.Sequential, Size = 252)] private struct FixedSizeStruct252 { }
++    [StructLayout(LayoutKind.Sequential, Size = 253)] private struct FixedSizeStruct253 { }
++    [StructLayout(LayoutKind.Sequential, Size = 254)] private struct FixedSizeStruct254 { }
++    [StructLayout(LayoutKind.Sequential, Size = 255)] private struct FixedSizeStruct255 { }
++    [StructLayout(LayoutKind.Sequential, Size = 256)] private struct FixedSizeStruct256 { }
++
++    // Static types for the sizes that fit in registers: Reflection.Emit assemblies can't be resolved by name under the host resolver
++    private static Type StaticFixedSizeStructType(int size) => size switch
++    {
++            1 => typeof(FixedSizeStruct1),
++            2 => typeof(FixedSizeStruct2),
++            3 => typeof(FixedSizeStruct3),
++            4 => typeof(FixedSizeStruct4),
++            5 => typeof(FixedSizeStruct5),
++            6 => typeof(FixedSizeStruct6),
++            7 => typeof(FixedSizeStruct7),
++            8 => typeof(FixedSizeStruct8),
++            9 => typeof(FixedSizeStruct9),
++            10 => typeof(FixedSizeStruct10),
++            11 => typeof(FixedSizeStruct11),
++            12 => typeof(FixedSizeStruct12),
++            13 => typeof(FixedSizeStruct13),
++            14 => typeof(FixedSizeStruct14),
++            15 => typeof(FixedSizeStruct15),
++            16 => typeof(FixedSizeStruct16),
++            17 => typeof(FixedSizeStruct17),
++            18 => typeof(FixedSizeStruct18),
++            19 => typeof(FixedSizeStruct19),
++            20 => typeof(FixedSizeStruct20),
++            21 => typeof(FixedSizeStruct21),
++            22 => typeof(FixedSizeStruct22),
++            23 => typeof(FixedSizeStruct23),
++            24 => typeof(FixedSizeStruct24),
++            25 => typeof(FixedSizeStruct25),
++            26 => typeof(FixedSizeStruct26),
++            27 => typeof(FixedSizeStruct27),
++            28 => typeof(FixedSizeStruct28),
++            29 => typeof(FixedSizeStruct29),
++            30 => typeof(FixedSizeStruct30),
++            31 => typeof(FixedSizeStruct31),
++            32 => typeof(FixedSizeStruct32),
++            33 => typeof(FixedSizeStruct33),
++            34 => typeof(FixedSizeStruct34),
++            35 => typeof(FixedSizeStruct35),
++            36 => typeof(FixedSizeStruct36),
++            37 => typeof(FixedSizeStruct37),
++            38 => typeof(FixedSizeStruct38),
++            39 => typeof(FixedSizeStruct39),
++            40 => typeof(FixedSizeStruct40),
++            41 => typeof(FixedSizeStruct41),
++            42 => typeof(FixedSizeStruct42),
++            43 => typeof(FixedSizeStruct43),
++            44 => typeof(FixedSizeStruct44),
++            45 => typeof(FixedSizeStruct45),
++            46 => typeof(FixedSizeStruct46),
++            47 => typeof(FixedSizeStruct47),
++            48 => typeof(FixedSizeStruct48),
++            49 => typeof(FixedSizeStruct49),
++            50 => typeof(FixedSizeStruct50),
++            51 => typeof(FixedSizeStruct51),
++            52 => typeof(FixedSizeStruct52),
++            53 => typeof(FixedSizeStruct53),
++            54 => typeof(FixedSizeStruct54),
++            55 => typeof(FixedSizeStruct55),
++            56 => typeof(FixedSizeStruct56),
++            57 => typeof(FixedSizeStruct57),
++            58 => typeof(FixedSizeStruct58),
++            59 => typeof(FixedSizeStruct59),
++            60 => typeof(FixedSizeStruct60),
++            61 => typeof(FixedSizeStruct61),
++            62 => typeof(FixedSizeStruct62),
++            63 => typeof(FixedSizeStruct63),
++            64 => typeof(FixedSizeStruct64),
++            65 => typeof(FixedSizeStruct65),
++            66 => typeof(FixedSizeStruct66),
++            67 => typeof(FixedSizeStruct67),
++            68 => typeof(FixedSizeStruct68),
++            69 => typeof(FixedSizeStruct69),
++            70 => typeof(FixedSizeStruct70),
++            71 => typeof(FixedSizeStruct71),
++            72 => typeof(FixedSizeStruct72),
++            73 => typeof(FixedSizeStruct73),
++            74 => typeof(FixedSizeStruct74),
++            75 => typeof(FixedSizeStruct75),
++            76 => typeof(FixedSizeStruct76),
++            77 => typeof(FixedSizeStruct77),
++            78 => typeof(FixedSizeStruct78),
++            79 => typeof(FixedSizeStruct79),
++            80 => typeof(FixedSizeStruct80),
++            81 => typeof(FixedSizeStruct81),
++            82 => typeof(FixedSizeStruct82),
++            83 => typeof(FixedSizeStruct83),
++            84 => typeof(FixedSizeStruct84),
++            85 => typeof(FixedSizeStruct85),
++            86 => typeof(FixedSizeStruct86),
++            87 => typeof(FixedSizeStruct87),
++            88 => typeof(FixedSizeStruct88),
++            89 => typeof(FixedSizeStruct89),
++            90 => typeof(FixedSizeStruct90),
++            91 => typeof(FixedSizeStruct91),
++            92 => typeof(FixedSizeStruct92),
++            93 => typeof(FixedSizeStruct93),
++            94 => typeof(FixedSizeStruct94),
++            95 => typeof(FixedSizeStruct95),
++            96 => typeof(FixedSizeStruct96),
++            97 => typeof(FixedSizeStruct97),
++            98 => typeof(FixedSizeStruct98),
++            99 => typeof(FixedSizeStruct99),
++            100 => typeof(FixedSizeStruct100),
++            101 => typeof(FixedSizeStruct101),
++            102 => typeof(FixedSizeStruct102),
++            103 => typeof(FixedSizeStruct103),
++            104 => typeof(FixedSizeStruct104),
++            105 => typeof(FixedSizeStruct105),
++            106 => typeof(FixedSizeStruct106),
++            107 => typeof(FixedSizeStruct107),
++            108 => typeof(FixedSizeStruct108),
++            109 => typeof(FixedSizeStruct109),
++            110 => typeof(FixedSizeStruct110),
++            111 => typeof(FixedSizeStruct111),
++            112 => typeof(FixedSizeStruct112),
++            113 => typeof(FixedSizeStruct113),
++            114 => typeof(FixedSizeStruct114),
++            115 => typeof(FixedSizeStruct115),
++            116 => typeof(FixedSizeStruct116),
++            117 => typeof(FixedSizeStruct117),
++            118 => typeof(FixedSizeStruct118),
++            119 => typeof(FixedSizeStruct119),
++            120 => typeof(FixedSizeStruct120),
++            121 => typeof(FixedSizeStruct121),
++            122 => typeof(FixedSizeStruct122),
++            123 => typeof(FixedSizeStruct123),
++            124 => typeof(FixedSizeStruct124),
++            125 => typeof(FixedSizeStruct125),
++            126 => typeof(FixedSizeStruct126),
++            127 => typeof(FixedSizeStruct127),
++            128 => typeof(FixedSizeStruct128),
++            129 => typeof(FixedSizeStruct129),
++            130 => typeof(FixedSizeStruct130),
++            131 => typeof(FixedSizeStruct131),
++            132 => typeof(FixedSizeStruct132),
++            133 => typeof(FixedSizeStruct133),
++            134 => typeof(FixedSizeStruct134),
++            135 => typeof(FixedSizeStruct135),
++            136 => typeof(FixedSizeStruct136),
++            137 => typeof(FixedSizeStruct137),
++            138 => typeof(FixedSizeStruct138),
++            139 => typeof(FixedSizeStruct139),
++            140 => typeof(FixedSizeStruct140),
++            141 => typeof(FixedSizeStruct141),
++            142 => typeof(FixedSizeStruct142),
++            143 => typeof(FixedSizeStruct143),
++            144 => typeof(FixedSizeStruct144),
++            145 => typeof(FixedSizeStruct145),
++            146 => typeof(FixedSizeStruct146),
++            147 => typeof(FixedSizeStruct147),
++            148 => typeof(FixedSizeStruct148),
++            149 => typeof(FixedSizeStruct149),
++            150 => typeof(FixedSizeStruct150),
++            151 => typeof(FixedSizeStruct151),
++            152 => typeof(FixedSizeStruct152),
++            153 => typeof(FixedSizeStruct153),
++            154 => typeof(FixedSizeStruct154),
++            155 => typeof(FixedSizeStruct155),
++            156 => typeof(FixedSizeStruct156),
++            157 => typeof(FixedSizeStruct157),
++            158 => typeof(FixedSizeStruct158),
++            159 => typeof(FixedSizeStruct159),
++            160 => typeof(FixedSizeStruct160),
++            161 => typeof(FixedSizeStruct161),
++            162 => typeof(FixedSizeStruct162),
++            163 => typeof(FixedSizeStruct163),
++            164 => typeof(FixedSizeStruct164),
++            165 => typeof(FixedSizeStruct165),
++            166 => typeof(FixedSizeStruct166),
++            167 => typeof(FixedSizeStruct167),
++            168 => typeof(FixedSizeStruct168),
++            169 => typeof(FixedSizeStruct169),
++            170 => typeof(FixedSizeStruct170),
++            171 => typeof(FixedSizeStruct171),
++            172 => typeof(FixedSizeStruct172),
++            173 => typeof(FixedSizeStruct173),
++            174 => typeof(FixedSizeStruct174),
++            175 => typeof(FixedSizeStruct175),
++            176 => typeof(FixedSizeStruct176),
++            177 => typeof(FixedSizeStruct177),
++            178 => typeof(FixedSizeStruct178),
++            179 => typeof(FixedSizeStruct179),
++            180 => typeof(FixedSizeStruct180),
++            181 => typeof(FixedSizeStruct181),
++            182 => typeof(FixedSizeStruct182),
++            183 => typeof(FixedSizeStruct183),
++            184 => typeof(FixedSizeStruct184),
++            185 => typeof(FixedSizeStruct185),
++            186 => typeof(FixedSizeStruct186),
++            187 => typeof(FixedSizeStruct187),
++            188 => typeof(FixedSizeStruct188),
++            189 => typeof(FixedSizeStruct189),
++            190 => typeof(FixedSizeStruct190),
++            191 => typeof(FixedSizeStruct191),
++            192 => typeof(FixedSizeStruct192),
++            193 => typeof(FixedSizeStruct193),
++            194 => typeof(FixedSizeStruct194),
++            195 => typeof(FixedSizeStruct195),
++            196 => typeof(FixedSizeStruct196),
++            197 => typeof(FixedSizeStruct197),
++            198 => typeof(FixedSizeStruct198),
++            199 => typeof(FixedSizeStruct199),
++            200 => typeof(FixedSizeStruct200),
++            201 => typeof(FixedSizeStruct201),
++            202 => typeof(FixedSizeStruct202),
++            203 => typeof(FixedSizeStruct203),
++            204 => typeof(FixedSizeStruct204),
++            205 => typeof(FixedSizeStruct205),
++            206 => typeof(FixedSizeStruct206),
++            207 => typeof(FixedSizeStruct207),
++            208 => typeof(FixedSizeStruct208),
++            209 => typeof(FixedSizeStruct209),
++            210 => typeof(FixedSizeStruct210),
++            211 => typeof(FixedSizeStruct211),
++            212 => typeof(FixedSizeStruct212),
++            213 => typeof(FixedSizeStruct213),
++            214 => typeof(FixedSizeStruct214),
++            215 => typeof(FixedSizeStruct215),
++            216 => typeof(FixedSizeStruct216),
++            217 => typeof(FixedSizeStruct217),
++            218 => typeof(FixedSizeStruct218),
++            219 => typeof(FixedSizeStruct219),
++            220 => typeof(FixedSizeStruct220),
++            221 => typeof(FixedSizeStruct221),
++            222 => typeof(FixedSizeStruct222),
++            223 => typeof(FixedSizeStruct223),
++            224 => typeof(FixedSizeStruct224),
++            225 => typeof(FixedSizeStruct225),
++            226 => typeof(FixedSizeStruct226),
++            227 => typeof(FixedSizeStruct227),
++            228 => typeof(FixedSizeStruct228),
++            229 => typeof(FixedSizeStruct229),
++            230 => typeof(FixedSizeStruct230),
++            231 => typeof(FixedSizeStruct231),
++            232 => typeof(FixedSizeStruct232),
++            233 => typeof(FixedSizeStruct233),
++            234 => typeof(FixedSizeStruct234),
++            235 => typeof(FixedSizeStruct235),
++            236 => typeof(FixedSizeStruct236),
++            237 => typeof(FixedSizeStruct237),
++            238 => typeof(FixedSizeStruct238),
++            239 => typeof(FixedSizeStruct239),
++            240 => typeof(FixedSizeStruct240),
++            241 => typeof(FixedSizeStruct241),
++            242 => typeof(FixedSizeStruct242),
++            243 => typeof(FixedSizeStruct243),
++            244 => typeof(FixedSizeStruct244),
++            245 => typeof(FixedSizeStruct245),
++            246 => typeof(FixedSizeStruct246),
++            247 => typeof(FixedSizeStruct247),
++            248 => typeof(FixedSizeStruct248),
++            249 => typeof(FixedSizeStruct249),
++            250 => typeof(FixedSizeStruct250),
++            251 => typeof(FixedSizeStruct251),
++            252 => typeof(FixedSizeStruct252),
++            253 => typeof(FixedSizeStruct253),
++            254 => typeof(FixedSizeStruct254),
++            255 => typeof(FixedSizeStruct255),
++            256 => typeof(FixedSizeStruct256),
++            _ => null
++    };
++
+     private static Type GetFixedSizeStructType(int size)
+     {
++        var staticType = StaticFixedSizeStructType(size);
++        if (staticType != null) return staticType;
+         if (_fixedStructCache.TryGetValue(size, out var result))
+         {
+             return result;
+diff --git a/global.json b/global.json
+index 3fea262..8eb62be 100644
+--- a/global.json
++++ b/global.json
+@@ -1,6 +1,6 @@
+ {
+   "sdk": {
+     "version": "8.0.0",
+-    "rollForward": "latestFeature"
++    "rollForward": "latestMajor"
+   }
+ }

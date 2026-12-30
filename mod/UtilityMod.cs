@@ -665,6 +665,12 @@ public sealed partial class UtilityMod : MelonMod
 
     public override void OnInitializeMelon()
     {
+        // macOS: the native il2cpp exports live in GameAssembly.dylib inside the app bundle.
+        if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX))
+            System.Runtime.InteropServices.NativeLibrary.SetDllImportResolver(typeof(UtilityMod).Assembly, (name, asm, path) =>
+                name == "GameAssembly"
+                    ? System.Runtime.InteropServices.NativeLibrary.Load(System.IO.Path.Combine(MelonLoader.Utils.MelonEnvironment.GameRootDirectory, "Guildrun.app", "Contents", "Frameworks", "GameAssembly.dylib"))
+                    : IntPtr.Zero);
         if (Application.version != "0.5.14")
         {
             LoggerInstance.Warning($"Replay is unavailable on Guildrun {Application.version}.");
@@ -700,7 +706,11 @@ public sealed partial class UtilityMod : MelonMod
             Patch(typeof(BattleResultPanelView), nameof(BattleResultPanelView.StartBattleResultSequence), nameof(ResultsShown));
             Patch(typeof(BattleResultPanelView), "OnDisable", nameof(ResultsHidden));
             Patch(typeof(EffectKeywordView), nameof(EffectKeywordView.Flash), nameof(RecordFlash));
-            Patch(typeof(BattleUIController), "Method_Private_Void_EntityId_HeroId_0", nameof(MapHero));
+            // The generated name is Method_Private_Void_EntityId_HeroId_0 on Windows and ..._PDM_0 on macOS.
+            var mapHero = AccessTools.GetDeclaredMethods(typeof(BattleUIController)).Find(m =>
+                m.Name is "Method_Private_Void_EntityId_HeroId_0" or "Method_Private_Void_EntityId_HeroId_PDM_0")
+                ?? throw new MissingMethodException(typeof(BattleUIController).FullName, "Method_Private_Void_EntityId_HeroId_0");
+            HarmonyInstance.Patch(mapHero, postfix: new HarmonyMethod(typeof(UtilityMod), nameof(MapHero)));
             BlockDuringReplay(typeof(BattleInputHandlerController), nameof(BattleInputHandlerController.SyncUpdate));
             BlockDuringReplay(typeof(BattleInputHandlerController), nameof(BattleInputHandlerController.RenderUpdate));
             BlockDuringReplay(typeof(BattleCharacterCardController), nameof(BattleCharacterCardController.PerformUpdate));
@@ -1940,7 +1950,7 @@ public sealed partial class UtilityMod : MelonMod
         if (slots is null) return;
         var heroId = card.HeroId;
         var party = heroId is not null && heroId.HasValue
-            ? FindPreviewPartySlot(heroId.Value) : null;
+            ? FindPreviewPartySlot(heroId.value) : null;
         int bound = 0;
         for (int index = 0; index < slots.Count; index++)
         {
@@ -1997,7 +2007,7 @@ public sealed partial class UtilityMod : MelonMod
         var id = card.HeroId;
         if (id != null && id.HasValue)
             foreach (var binding in partyBindings.Values)
-                if (binding.Slot && binding.Id.Guid.Equals(id.Value.Guid) && binding.Slot._abilitiesView)
+                if (binding.Slot && binding.Id.Guid.Equals(id.value.Guid) && binding.Slot._abilitiesView)
                     foreach (var ability in binding.Slot._abilitiesView._abilities)
                         if (ability) sources.Insert(0, ability);
 
